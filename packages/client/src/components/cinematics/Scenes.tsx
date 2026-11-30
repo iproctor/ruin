@@ -164,11 +164,11 @@ function crackPaths(seed: string): string[] {
       x += Math.cos(angle) * step;
       y += Math.sin(angle) * step * 0.7;
       d += ` L${x.toFixed(1)} ${y.toFixed(1)}`;
-      if (depth < 2 && rnd() < 0.3) walk(x, y, angle + (rnd() < 0.5 ? -1 : 1) * (0.5 + rnd() * 0.6), len * 0.45, depth + 1);
+      if (depth < 1 && rnd() < 0.3) walk(x, y, angle + (rnd() < 0.5 ? -1 : 1) * (0.5 + rnd() * 0.6), len * 0.45, depth + 1);
     }
     paths.push(d);
   };
-  const arms = 7;
+  const arms = 5;
   for (let i = 0; i < arms; i++) walk(50, 30, (i / arms) * Math.PI * 2 + rnd() * 0.5, 38 + rnd() * 20, 0);
   return paths;
 }
@@ -181,7 +181,7 @@ export function RuinScene({ regionId, ruiners, vp }: { regionId: RegionId; ruine
       <div className="cin-ruin-fire" />
       <svg className="cin-ruin-cracks" viewBox="0 0 100 60" preserveAspectRatio="none">
         {crackPaths(regionId).map((d, i) => (
-          <path key={i} d={d} pathLength={1} style={{ animationDelay: `${0.12 + (i % 7) * 0.04}s` }} />
+          <path key={i} d={d} pathLength={1} style={{ animationDelay: `${0.12 + (i % 5) * 0.05}s` }} />
         ))}
       </svg>
       <div className="cin-ruin-text">

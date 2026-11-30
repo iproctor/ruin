@@ -205,19 +205,18 @@ export class ParticleSystem {
         }
         break;
       case 'ruin':
-        this.shock(x, y, '#ff3b2f', 260 * s);
-        this.shock(x, y, '#ffb347', 170 * s, 0.1);
-        this.shock(x, y, '#ffffff', 90 * s, 0.05);
-        for (let i = 0; i < 120 * s; i++) {
+        this.shock(x, y, '#ff3b2f', 240 * s);
+        this.shock(x, y, '#ffb347', 140 * s, 0.1);
+        for (let i = 0; i < 40 * s; i++) {
           const a = rand(-Math.PI, 0);
-          const v = rand(100, 520) * s;
-          this.add({ x: x + rand(-40, 40) * s, y: y + rand(-20, 20) * s, vx: Math.cos(a) * v, vy: Math.sin(a) * v, ay: 700, drag: 0.98, maxLife: rand(0.8, 1.8), size: rand(2, 7) * s, color: pick(['#3b2a20', '#5a4028', '#2a1d14']), shape: 'debris', additive: false, vrot: rand(-8, 8) });
+          const v = rand(100, 480) * s;
+          this.add({ x: x + rand(-40, 40) * s, y: y + rand(-20, 20) * s, vx: Math.cos(a) * v, vy: Math.sin(a) * v, ay: 700, drag: 0.98, maxLife: rand(0.8, 1.6), size: rand(3, 7) * s, color: pick(['#3b2a20', '#5a4028', '#2a1d14']), shape: 'debris', additive: false, vrot: rand(-8, 8) });
         }
-        for (let i = 0; i < 140 * s; i++) {
-          this.add({ x: x + rand(-70, 70) * s, y: y + rand(-30, 30) * s, vx: rand(-60, 60), vy: rand(-260, -40), drag: 0.97, maxLife: rand(0.8, 2.4), size: rand(2, 6), color: pick(['#ff3b2f', '#ff7a2f', '#ffb347', '#ffe08a']), delay: rand(0, 0.6) });
+        for (let i = 0; i < 50 * s; i++) {
+          this.add({ x: x + rand(-70, 70) * s, y: y + rand(-30, 30) * s, vx: rand(-60, 60), vy: rand(-260, -40), drag: 0.97, maxLife: rand(0.8, 2), size: rand(2, 6), color: pick(['#ff3b2f', '#ff7a2f', '#ffb347', '#ffe08a']), delay: rand(0, 0.5) });
         }
-        for (let i = 0; i < 26; i++) {
-          this.add({ x: x + rand(-60, 60) * s, y: y + rand(-20, 30) * s, vx: rand(-40, 40), vy: rand(-80, -20), maxLife: rand(1.8, 3.2), size: rand(30, 60) * s, grow: 40, color: '#140c08', shape: 'smoke', additive: false, alpha: 0.85, delay: rand(0, 0.5) });
+        for (let i = 0; i < 8; i++) {
+          this.add({ x: x + rand(-60, 60) * s, y: y + rand(-20, 30) * s, vx: rand(-40, 40), vy: rand(-80, -20), maxLife: rand(1.8, 2.8), size: rand(40, 70) * s, grow: 40, color: '#140c08', shape: 'smoke', additive: false, alpha: 0.85, delay: rand(0, 0.4) });
         }
         break;
       case 'dust':

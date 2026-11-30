@@ -396,7 +396,7 @@ export class TextureBank {
     });
   }
 
-  /** Scorched earth with glowing fissures, laid over a ruined region. */
+  /** Patchy scorch with embers and one glowing rift, laid over a ruined region. */
   ruinDecal(seed: string): THREE.Texture {
     const W = 512;
     const H = 360;
@@ -410,41 +410,49 @@ export class TextureBank {
         t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
         return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
       };
-      const burn = g.createRadialGradient(W / 2, H / 2, 10, W / 2, H / 2, W * 0.55);
-      burn.addColorStop(0, 'rgba(20,4,2,0.92)');
-      burn.addColorStop(0.7, 'rgba(30,8,4,0.75)');
-      burn.addColorStop(1, 'rgba(30,8,4,0)');
-      g.fillStyle = burn;
+      // Patchy scorch: overlapping soft blotches rather than one even disc.
+      for (let i = 0; i < 14; i++) {
+        const x = W / 2 + (rnd() - 0.5) * W * 0.6;
+        const y = H / 2 + (rnd() - 0.5) * H * 0.55;
+        const r = 60 + rnd() * 110;
+        const b = g.createRadialGradient(x, y, 0, x, y, r);
+        b.addColorStop(0, 'rgba(18,6,3,0.6)');
+        b.addColorStop(1, 'rgba(18,6,3,0)');
+        g.fillStyle = b;
+        g.fillRect(0, 0, W, H);
+      }
+      const ember = g.createRadialGradient(W / 2, H / 2, 0, W / 2, H / 2, W * 0.3);
+      ember.addColorStop(0, 'rgba(255,80,20,0.25)');
+      ember.addColorStop(1, 'rgba(255,80,20,0)');
+      g.fillStyle = ember;
       g.fillRect(0, 0, W, H);
-      const crack = (x: number, y: number, a: number, len: number, width: number, depth: number) => {
+      // Scattered embers.
+      for (let i = 0; i < 70; i++) {
+        g.globalAlpha = 0.4 + rnd() * 0.6;
+        g.fillStyle = rnd() < 0.5 ? '#ff7a2f' : '#ffc070';
         g.beginPath();
-        g.moveTo(x, y);
-        const steps = 6 + Math.floor(rnd() * 5);
-        for (let i = 0; i < steps; i++) {
-          a += (rnd() - 0.5) * 0.9;
-          const step = (len / steps) * (0.6 + rnd() * 0.8);
-          x += Math.cos(a) * step;
-          y += Math.sin(a) * step;
-          g.lineTo(x, y);
-          if (depth < 2 && rnd() < 0.28) {
-            g.stroke();
-            crack(x, y, a + (rnd() < 0.5 ? -1 : 1) * (0.5 + rnd() * 0.6), len * 0.45, width * 0.6, depth + 1);
-            g.beginPath();
-            g.moveTo(x, y);
-          }
-        }
-        g.lineWidth = width;
-        g.stroke();
-      };
+        g.arc(W / 2 + (rnd() - 0.5) * W * 0.7, H / 2 + (rnd() - 0.5) * H * 0.6, 1 + rnd() * 2.5, 0, Math.PI * 2);
+        g.fill();
+      }
+      g.globalAlpha = 1;
+      // One glowing rift across the scorch.
+      const rise = (rnd() < 0.5 ? -1 : 1) * H * (0.2 + rnd() * 0.15);
+      const pts: Array<[number, number]> = [];
+      const steps = 9;
+      for (let i = 0; i <= steps; i++) {
+        const t = i / steps;
+        pts.push([W * 0.12 + t * W * 0.76, H / 2 + (0.5 - t) * rise + (rnd() - 0.5) * 26]);
+      }
       g.lineCap = 'round';
       g.lineJoin = 'round';
-      for (const [color, blur, widthK] of [['#ff3a0a', 18, 2.2], ['#ffb060', 6, 1], ['#fff0c0', 0, 0.35]] as const) {
-        const save = h;
+      for (const [color, blur, width] of [['#ff3a0a', 20, 14], ['#ffb060', 4, 5], ['#fff0c0', 0, 1.6]] as const) {
         g.strokeStyle = color;
         g.shadowColor = color;
         g.shadowBlur = blur;
-        for (let i = 0; i < 7; i++) crack(W / 2, H / 2, (i / 7) * Math.PI * 2 + rnd() * 0.5, W * 0.42, 5 * widthK, 0);
-        h = save;
+        g.lineWidth = width;
+        g.beginPath();
+        pts.forEach(([x, y], k) => (k ? g.lineTo(x, y) : g.moveTo(x, y)));
+        g.stroke();
       }
       g.shadowBlur = 0;
     });

@@ -546,28 +546,13 @@
   background: #1a0806;
   background-size: cover;
   background-position: center;
-  filter: grayscale(0.7) sepia(0.6) hue-rotate(-20deg) saturate(2.2) brightness(0.5) contrast(1.3);
-  animation: ruin-quake 3.6s ease-out both;
-}
-@keyframes ruin-quake {
-  0% { transform: scale(1.02); }
-  4% { transform: scale(1.07) translate(-8px, 4px); }
-  8% { transform: scale(1.06) translate(7px, -5px); }
-  12% { transform: scale(1.07) translate(-4px, 3px); }
-  20% { transform: scale(1.08); }
-  100% { transform: scale(1.16); }
+  filter: sepia(0.8) saturate(1.6) brightness(0.45);
 }
 .cin-ruin-fire {
   position: absolute;
   inset: 0;
-  background:
-    radial-gradient(ellipse at 50% 120%, rgba(255,90,20,0.75), transparent 60%),
-    radial-gradient(ellipse at 20% 110%, rgba(255,40,10,0.5), transparent 50%),
-    radial-gradient(ellipse at 80% 110%, rgba(255,120,30,0.45), transparent 50%);
-  mix-blend-mode: screen;
-  animation: flicker 0.18s steps(2) infinite;
+  background: radial-gradient(ellipse at 50% 120%, rgba(255,70,20,0.55), transparent 65%);
 }
-@keyframes flicker { 50% { opacity: 0.82; } }
 .cin-ruin-cracks {
   position: absolute;
   inset: 0;
@@ -580,7 +565,6 @@
   stroke-width: 0.22;
   stroke-linejoin: miter;
   stroke-linecap: round;
-  filter: drop-shadow(0 0 0.3px #ff4a1a) drop-shadow(0 0 0.8px #ff2a0a);
   stroke-dasharray: 1;
   stroke-dashoffset: 1;
   animation: crack 0.55s cubic-bezier(.3,.9,.3,1) forwards;
@@ -603,7 +587,7 @@
   letter-spacing: 0.18em;
   text-transform: uppercase;
   color: #ff4a3a;
-  text-shadow: 0 0 30px #c21818, 0 0 60px #7f1d1d, 0 4px 0 #000;
+  text-shadow: 0 0 18px #c21818, 0 4px 0 #000;
   animation: stamp 0.5s 0.35s cubic-bezier(.2,1.4,.4,1) both;
 }
 @keyframes stamp { from { transform: scale(3.2) rotate(-10deg); opacity: 0; } to { transform: scale(1) rotate(-4deg); opacity: 1; } }

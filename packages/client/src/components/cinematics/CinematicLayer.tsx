@@ -300,7 +300,7 @@ export default function CinematicLayer({ subscribe, state, events, myPowers, pau
           break;
         case 'ruination': {
           sound.ruination();
-          soon(() => { fx.burst(`region-${ev.regionId}`, 'ruin', null, 1.3); fx.shake(16, 1100); });
+          soon(() => { fx.burst(`region-${ev.regionId}`, 'ruin', null, 1.3); fx.shake(12, 600); });
           if (cinematic) {
             const id = nextId();
             setRuin({ id, regionId: ev.regionId, ruiners: ev.ruiners, vp: ev.ruinerVP });
