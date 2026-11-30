@@ -42,7 +42,13 @@ from pathlib import Path
 
 import numpy as np
 
-ACTION_DIM = 298  # canonical action slots — must match action-canon.ts
+from graph_net import GraphRegionNet
+
+ACTION_DIM = 541          # v2 canonical action slots (fromRegion-aware) — must match action-canon.ts
+LEGACY_ACTION_DIM = 298   # v1 canonical action slots (for legacy JSONL / checkpoints)
+HAND_BLOCK_OFFSET = 694   # must match features.ts HAND_BLOCK_OFFSET
+HAND_BLOCK_DIM = 30       # must match features.ts HAND_BLOCK_DIM
+LEAKY_RELU_SLOPE = 0.01
 
 
 # ── CLI ──────────────────────────────────────────────────────────────────────
@@ -55,6 +61,22 @@ def parse_args() -> argparse.Namespace:
     ap.add_argument("--batch", type=int, default=128)
     ap.add_argument("--lr", type=float, default=5e-3)
     ap.add_argument("--l2", type=float, default=1e-5)
+    ap.add_argument("--adamw", action="store_true",
+                    help="Use decoupled weight decay (AdamW) instead of coupled L2 inside Adam.")
+    ap.add_argument("--activation", type=str, default="relu", choices=["relu", "leaky_relu"],
+                    help="Trunk hidden activation. leaky_relu (0.01) prevents permanent dead-ReLU collapse.")
+    ap.add_argument("--lr-schedule", type=str, default="const", choices=["const", "cosine"],
+                    help="Learning-rate schedule over epochs.")
+    ap.add_argument("--warmup-steps", type=int, default=0,
+                    help="Linear LR warmup steps (helps prevent warm-start Adam spikes).")
+    ap.add_argument("--arch", type=str, default="mlp", choices=["mlp", "graph"],
+                    help="Model architecture: 'mlp' (v3 flat dual-head) or 'graph' (v6 region-equivariant GNN).")
+    ap.add_argument("--graph-dim", type=int, default=96,
+                    help="Hidden width D for --arch graph.")
+    ap.add_argument("--graph-dk", type=int, default=16,
+                    help="Bilinear move-head key/query rank DK for --arch graph.")
+    ap.add_argument("--action-dim", type=int, default=0,
+                    help="Policy output dimension. 0 = auto-detect from data (541 for v2, 298 for legacy).")
     ap.add_argument("--val", type=float, default=0.1)
     ap.add_argument("--hidden1", type=int, default=512)
     ap.add_argument("--hidden2", type=int, default=128)
@@ -65,6 +87,10 @@ def parse_args() -> argparse.Namespace:
                     help="Blend weight toward each row's recorded root search value (row['q']). 0 = pure outcome target.")
     ap.add_argument("--policy-alpha", type=float, default=1.0,
                     help="Weight on policy loss (relative to value loss).")
+    ap.add_argument("--value-subsample", type=float, default=1.0,
+                    help="Fraction of non-policy (value-only) train rows sampled fresh each epoch "
+                         "(policy rows are always kept 100%%). <1.0 cuts within-game ply redundancy, "
+                         "raises policy density per mini-batch, and speeds up training ~2x.")
     ap.add_argument("--reweight-cap", type=float, default=1.5,
                     help="Cap on inverse-frequency sample weights. 1.0 disables reweighting (uniform). "
                          "Large values recover full inverse-freq. Caps prevent tenzen-style rare classes "
@@ -91,24 +117,32 @@ def parse_args() -> argparse.Namespace:
 
 # ── Data loading ─────────────────────────────────────────────────────────────
 
-def load_jsonl(path: str, q_blend: float = 0.0) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+def load_jsonl(
+    path: str,
+    q_blend: float = 0.0,
+    target_power_idx: int = -1,
+    action_dim: int = 0,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, int]:
     """
     q_blend: when > 0 and a row carries "q" (root search value per power),
     the value target becomes (1 - q_blend) * t + q_blend * q. Rows without
     "q" keep the pure outcome target.
 
-    Returns (X, T, P, has_policy, power_idx, game_id):
-      X         (N, D)   — features
-      T         (N, 4)   — soft value targets
-      P         (N, 298) — normalized policy targets (zeros if no visits recorded)
-      has_policy(N,)     — bool, True if this row has a real policy target
-      power_idx (N,)     — int, acting power index (0-3), or -1 if not tagged
-      game_id   (N,)     — int64, game seed from meta (rows of one game share
-                           it); rows without a seed get a unique negative id
-                           so they form singleton groups
+    target_power_idx: when >= 0 (per-power training), align the viewpoint hand
+    block [HAND_BLOCK_OFFSET : HAND_BLOCK_OFFSET + HAND_BLOCK_DIM] on EVERY row
+    to that power's own hand using row["hands"][target_power_idx], matching
+    inference 100% without leaking opponent hands. For legacy rows lacking
+    "hands", zero the hand block whenever p != target_power_idx.
+
+    Returns (X, T, P, has_policy, power_idx, game_id, resolved_action_dim).
     """
-    xs, ts, ps, mask, pwr, gid = [], [], [], [], [], []
+    xs, ts, visits_list, pwr, gid = [], [], [], [], []
     max_dim = 0
+    detected_action_dim = action_dim
+    max_visit_slot = -1
+    hands_aligned = 0
+    legacy_zeroed = 0
+
     with open(path, "r") as f:
         for line in f:
             line = line.strip()
@@ -116,6 +150,20 @@ def load_jsonl(path: str, q_blend: float = 0.0) -> tuple[np.ndarray, np.ndarray,
                 continue
             obj = json.loads(line)
             x = obj["x"]
+            row_p = int(obj.get("p", -1))
+            if target_power_idx >= 0 and len(x) >= HAND_BLOCK_OFFSET + HAND_BLOCK_DIM:
+                hands = obj.get("hands")
+                if hands is not None and target_power_idx < len(hands):
+                    for k in range(HAND_BLOCK_DIM):
+                        x[HAND_BLOCK_OFFSET + k] = 0.0
+                    for card_idx in hands[target_power_idx]:
+                        if 0 <= card_idx < HAND_BLOCK_DIM:
+                            x[HAND_BLOCK_OFFSET + card_idx] = 1.0
+                    hands_aligned += 1
+                elif row_p != target_power_idx:
+                    for k in range(HAND_BLOCK_DIM):
+                        x[HAND_BLOCK_OFFSET + k] = 0.0
+                    legacy_zeroed += 1
             if len(x) > max_dim:
                 max_dim = len(x)
             xs.append(x)
@@ -129,26 +177,45 @@ def load_jsonl(path: str, q_blend: float = 0.0) -> tuple[np.ndarray, np.ndarray,
                 soft = [0.0, 0.0, 0.0, 0.0]
                 soft[int(obj["y"])] = 1.0
                 ts.append(soft)
-            policy = np.zeros(ACTION_DIM, dtype=np.float32)
-            has = False
-            if "visits" in obj:
-                visits = obj["visits"]
-                total = sum(visits.values())
-                if total > 0:
-                    for slot, count in visits.items():
-                        idx = int(slot)
-                        if 0 <= idx < ACTION_DIM:
-                            policy[idx] = count / total
-                    has = True
-            ps.append(policy)
-            mask.append(has)
-            pwr.append(obj.get("p", -1))
-            seed = (obj.get("meta") or {}).get("seed")
+            meta = obj.get("meta") or {}
+            if detected_action_dim <= 0 and meta.get("actionDim"):
+                detected_action_dim = int(meta["actionDim"])
+            visits = obj.get("visits")
+            if visits:
+                for slot in visits.keys():
+                    si = int(slot)
+                    if si > max_visit_slot:
+                        max_visit_slot = si
+            visits_list.append(visits)
+            pwr.append(row_p)
+            seed = meta.get("seed")
             gid.append(int(seed) if seed is not None else -(len(gid) + 1))
-    # Right-pad with zeros to max_dim. Lets the pool mix samples from before
-    # and after a feature-dim bump (collect-data's FEATURE_DIM grew but
-    # archive batches predate the change). Pre-bump samples get zeros for
-    # the new tail features — same as the warm-start W1 zero-pad.
+
+    if detected_action_dim <= 0:
+        detected_action_dim = ACTION_DIM if max_visit_slot >= LEGACY_ACTION_DIM else LEGACY_ACTION_DIM
+
+    if target_power_idx >= 0:
+        if hands_aligned > 0:
+            print(f"[viewpoint] aligned own hand on {hands_aligned}/{len(xs)} rows (matches inference)")
+        if legacy_zeroed > 0:
+            print(f"[viewpoint] zeroed opponent hand on {legacy_zeroed}/{len(xs)} legacy rows (no 'hands' field)")
+
+    ps, mask = [], []
+    for visits in visits_list:
+        policy = np.zeros(detected_action_dim, dtype=np.float32)
+        has = False
+        if visits:
+            total = sum(visits.values())
+            if total > 0:
+                for slot, count in visits.items():
+                    idx = int(slot)
+                    if 0 <= idx < detected_action_dim:
+                        policy[idx] = count / total
+                has = True
+        ps.append(policy)
+        mask.append(has)
+
+    # Right-pad with zeros to max_dim.
     n_short = sum(1 for x in xs if len(x) < max_dim)
     if n_short > 0:
         print(f"[load] padded {n_short}/{len(xs)} samples to width {max_dim}")
@@ -161,7 +228,7 @@ def load_jsonl(path: str, q_blend: float = 0.0) -> tuple[np.ndarray, np.ndarray,
     M = np.array(mask, dtype=bool)
     PI = np.array(pwr, dtype=np.int32)
     G = np.array(gid, dtype=np.int64)
-    return X, T, P, M, PI, G
+    return X, T, P, M, PI, G, detected_action_dim
 
 
 def flush_denormals(model) -> int:
@@ -196,11 +263,13 @@ class DualHeadMLP:
 
     def __init__(self, d: int, h1: int, h2: int, c: int, p: int,
                  seed: int = 1, multi_policy: bool = False,
-                 policy_hidden: int = 0, scalar_value: bool = False) -> None:
+                 policy_hidden: int = 0, scalar_value: bool = False,
+                 activation: str = "relu") -> None:
         rng = np.random.default_rng(seed)
         self.multi_policy = multi_policy
         self.policy_hidden = policy_hidden
         self.scalar_value = scalar_value
+        self.activation = activation
         self.W1 = rng.normal(0, math.sqrt(2 / d),  (d,  h1)).astype(np.float32)
         self.b1 = np.zeros(h1, dtype=np.float32)
         self.W2 = rng.normal(0, math.sqrt(2 / h1), (h1, h2)).astype(np.float32)
@@ -249,11 +318,21 @@ class DualHeadMLP:
             return self.Wp, self.bp
         raise ValueError("Use forward_multi for multi-policy models")
 
+    def _act(self, z: np.ndarray) -> np.ndarray:
+        if self.activation == "leaky_relu":
+            return np.where(z > 0, z, LEAKY_RELU_SLOPE * z)
+        return np.maximum(z, 0)
+
+    def _act_grad(self, z: np.ndarray) -> np.ndarray:
+        if self.activation == "leaky_relu":
+            return np.where(z > 0, 1.0, LEAKY_RELU_SLOPE).astype(np.float32)
+        return (z > 0).astype(np.float32)
+
     def forward(self, X: np.ndarray) -> tuple[np.ndarray, np.ndarray, dict]:
         z1 = X @ self.W1 + self.b1
-        a1 = np.maximum(z1, 0)
+        a1 = self._act(z1)
         z2 = a1 @ self.W2 + self.b2
-        a2 = np.maximum(z2, 0)
+        a2 = self._act(z2)
 
         # Value head: sigmoid (scalar mode) or softmax (multi-power mode)
         zv = a2 @ self.Wv + self.bv
@@ -377,13 +456,13 @@ class DualHeadMLP:
         if extra_grad_a2 is not None:
             # Gradient from auxiliary heads attached to the trunk (ablations).
             grad_a2 = grad_a2 + extra_grad_a2
-        grad_z2 = grad_a2 * (cache["z2"] > 0)
+        grad_z2 = grad_a2 * self._act_grad(cache["z2"])
 
         grad_W2 = cache["a1"].T @ grad_z2 + l2 * self.W2
         grad_b2 = grad_z2.sum(axis=0)
 
         grad_a1 = grad_z2 @ self.W2.T
-        grad_z1 = grad_a1 * (cache["z1"] > 0)
+        grad_z1 = grad_a1 * self._act_grad(cache["z1"])
 
         grads["W1"] = cache["X"].T @ grad_z1 + l2 * self.W1
         grads["b1"] = grad_z1.sum(axis=0)
@@ -393,7 +472,8 @@ class DualHeadMLP:
         return grads
 
     def adam_step(self, grads: dict, lr: float,
-                  beta1: float = 0.9, beta2: float = 0.999, eps: float = 1e-8) -> None:
+                  beta1: float = 0.9, beta2: float = 0.999, eps: float = 1e-8,
+                  weight_decay: float = 0.0) -> None:
         self._step += 1
         lr_t = lr * math.sqrt(1 - beta2 ** self._step) / (1 - beta1 ** self._step)
         for name, g in grads.items():
@@ -401,13 +481,15 @@ class DualHeadMLP:
             m[:] = beta1 * m + (1 - beta1) * g
             v[:] = beta2 * v + (1 - beta2) * (g * g)
             p = getattr(self, name)
+            if weight_decay > 0.0 and name.startswith("W"):
+                p -= lr * weight_decay * p
             p -= lr_t * m / (np.sqrt(v) + eps)
 
     def to_json(self, d: int, h1: int, h2: int, c: int, p: int, iter_num: int = -1) -> dict:
         value_activation = "sigmoid" if self.scalar_value else "softmax"
         layers = [
-            {"W": self.W1.tolist(), "b": self.b1.tolist(), "activation": "relu"},
-            {"W": self.W2.tolist(), "b": self.b2.tolist(), "activation": "relu"},
+            {"W": self.W1.tolist(), "b": self.b1.tolist(), "activation": self.activation},
+            {"W": self.W2.tolist(), "b": self.b2.tolist(), "activation": self.activation},
             {"W": self.Wv.tolist(), "b": self.bv.tolist(), "activation": value_activation},
         ]
         if self.multi_policy:
@@ -540,9 +622,12 @@ def main() -> int:
     print()
 
     _t_load = time.time()
-    X, T_value, T_policy, has_policy, power_idx, game_id = load_jsonl(args.in_path, args.q_blend)
+    target_pi = POWER_NAMES.index(args.power) if args.power else -1
+    X, T_value, T_policy, has_policy, power_idx, game_id, action_dim = load_jsonl(
+        args.in_path, args.q_blend, target_power_idx=target_pi, action_dim=args.action_dim,
+    )
     n, d = X.shape
-    print(f"loaded {n} samples, feature dim {d}  ({time.time() - _t_load:.1f}s)")
+    print(f"loaded {n} samples, feature dim {d}, action dim {action_dim}  ({time.time() - _t_load:.1f}s)")
     print(f"policy rows: {int(has_policy.sum())} / {n}  ({100 * has_policy.mean():.1f}%)")
     if False:  # multi_policy disabled
         tagged = (power_idx >= 0).sum()
@@ -584,17 +669,29 @@ def main() -> int:
         print(f"[overfit-batch] using {ob} samples as both train and val "
               f"(has_policy: {int(has_policy.sum())}/{ob})")
     else:
-        # Game-level split. Every row of a game shares the same value target
-        # and highly correlated features, so a row-level split puts nearly
-        # every game on both sides — val loss then rewards memorizing games,
-        # and early stopping / best-epoch selection key on that contaminated
-        # metric. Assign whole games to val until the row budget is met.
+        # Deterministic game-level holdout split. Hashing each game's unique
+        # seed with a fixed SplitMix64 mixer keeps every game permanently in
+        # train OR val across rolling-window iterations — eliminating cross-iter
+        # val leakage where a warm-started model had already trained on games
+        # that later land in val (which made baseline ep 0 artificially low and
+        # caused valid updates to be discarded).
         target_val = int(n * args.val)
         uniq, counts = np.unique(game_id, return_counts=True)
-        order = rng.permutation(len(uniq))
-        if target_val > 0:
-            k = int(np.searchsorted(np.cumsum(counts[order]), target_val, side="left")) + 1
-            val_mask = np.isin(game_id, uniq[order[:k]])
+        if target_val > 0 and len(uniq) > 1:
+            with np.errstate(over="ignore"):
+                u = uniq.astype(np.uint64) + np.uint64(0x9E3779B97F4A7C15)
+                u = (u ^ (u >> np.uint64(30))) * np.uint64(0xBF58476D1CE4E5B9)
+                u = (u ^ (u >> np.uint64(27))) * np.uint64(0x94D049BB133111EB)
+                u = u ^ (u >> np.uint64(31))
+            thresh = int(round(args.val * 10000))
+            val_games = uniq[(u % np.uint64(10000)) < np.uint64(thresh)]
+            if len(val_games) == 0:
+                # Tiny synthetic dataset fallback: hold out the lowest-hash game.
+                val_games = uniq[np.argsort(u)[:1]]
+            elif len(val_games) == len(uniq):
+                val_games = uniq[np.argsort(u)[:-1]]
+            k = len(val_games)
+            val_mask = np.isin(game_id, val_games)
         else:
             k = 0
             val_mask = np.zeros(n, dtype=bool)
@@ -604,7 +701,7 @@ def main() -> int:
         X = X[reorder]; T_value = T_value[reorder]; T_policy = T_policy[reorder]
         has_policy = has_policy[reorder]; power_idx = power_idx[reorder]; game_id = game_id[reorder]
         n_val = int(val_mask.sum())
-        print(f"[split] game-level: {k}/{len(uniq)} games -> {n_val} val rows (row target {target_val})")
+        print(f"[split] game-level (hash-holdout): {k}/{len(uniq)} games -> {n_val} val rows (row target {target_val})")
         X_val,  Tv_val, Tp_val, hp_val, pi_val = X[:n_val], T_value[:n_val], T_policy[:n_val], has_policy[:n_val], power_idx[:n_val]
         X_tr,   Tv_tr,  Tp_tr,  hp_tr,  pi_tr  = X[n_val:], T_value[n_val:], T_policy[n_val:], has_policy[n_val:], power_idx[n_val:]
     # ── Inverse-frequency reweighting ──────────────────────────────────────────
@@ -667,10 +764,30 @@ def main() -> int:
         Tv_tr  = Tv_tr[:, pi_sv:pi_sv+1].astype(np.float32)
         print(f"[scalar-value] targets reshaped to (n,1) P({args.power} wins)")
 
-    model = DualHeadMLP(d, args.hidden1, args.hidden2, 4, ACTION_DIM,
-                        seed=args.seed, policy_hidden=args.policy_hidden,
-                        scalar_value=args.scalar_value)
-    if args.warm_start:
+    warm_loaded = False
+    if args.arch == "graph":
+        model = GraphRegionNet(
+            d=args.graph_dim, dk=args.graph_dk, feature_dim=d,
+            action_dim=action_dim, seed=args.seed,
+        )
+        print(f"[arch] GraphRegionNet D={args.graph_dim} DK={args.graph_dk} ({model.nparams()} params)")
+        if args.warm_start:
+            with open(args.warm_start) as wf:
+                old = json.load(wf)
+            if model.load_warm_start(old):
+                warm_loaded = True
+                print(f"warm-started graph_region from {args.warm_start}{' [' + args.power + ']' if args.power else ''}")
+                nd = flush_denormals(model)
+                if nd:
+                    print(f"[warm-start] flushed {nd} denormal weights to zero")
+            else:
+                print(f"[warm-start] {args.warm_start} incompatible with graph_region (D={args.graph_dim}, DK={args.graph_dk}) — fresh init")
+    else:
+        model = DualHeadMLP(d, args.hidden1, args.hidden2, 4, action_dim,
+                            seed=args.seed, policy_hidden=args.policy_hidden,
+                            scalar_value=args.scalar_value, activation=args.activation)
+    if args.arch == "mlp" and args.warm_start:
+        warm_loaded = True
         with open(args.warm_start) as wf:
             old = json.load(wf)
         # v5 bundle: extract sub-model for the target power
@@ -753,19 +870,69 @@ def main() -> int:
     n_tr = len(Tv_tr)
     names = ["xarm", "gormen", "tenzen", "lasha"]
 
+    def make_snap():
+        if isinstance(model, GraphRegionNet):
+            return model.snapshot()
+        snap_keys = ["W1", "b1", "W2", "b2", "Wv", "bv"]
+        if model.policy_hidden > 0:
+            snap_keys += ["Wph", "bph"]
+        if model.multi_policy:
+            for i in range(N_POWERS):
+                snap_keys += [f"Wp{i}", f"bp{i}"]
+        else:
+            snap_keys += ["Wp", "bp"]
+        return {k: getattr(model, k).copy() for k in snap_keys}
+
     best_val = float("inf")
+    best_ep = -1
     best_snap = None
-    patience = 8
+    # Don't early-stop before the final cosine LR cooldown epochs.
+    patience = args.epochs if args.lr_schedule == "cosine" else 8
     stale = 0
 
+    # Evaluate epoch 0 (warm-start baseline) before any gradient step so we
+    # never save a warm-start update that degraded held-out validation loss.
+    if warm_loaded and args.overfit_batch == 0 and len(Tv_val) > 0:
+        v0, p0, _ = model.forward(X_val)
+        v0_loss = soft_cross_entropy(v0, Tv_val)
+        p0_loss = policy_cross_entropy(p0, Tp_val, hp_val)
+        best_val = v0_loss + args.policy_alpha * p0_loss
+        best_ep = 0
+        best_snap = make_snap()
+        print(f"baseline ep 0  v -/{v0_loss:.3f}  p -/{p0_loss:.3f}  combined {best_val:.4f}")
+
+    use_val_sub = (args.overfit_batch == 0) and (0.0 < args.value_subsample < 1.0)
+    if use_val_sub:
+        pol_tr_idx = np.where(hp_tr)[0]
+        nonpol_tr_idx = np.where(~hp_tr)[0]
+        n_nonpol_keep = max(1, int(round(len(nonpol_tr_idx) * args.value_subsample))) if len(nonpol_tr_idx) > 0 else 0
+        n_ep_rows = len(pol_tr_idx) + n_nonpol_keep
+        print(
+            f"[value-subsample] keeping 100% policy ({len(pol_tr_idx)}) + "
+            f"{args.value_subsample*100:.0f}% non-policy ({n_nonpol_keep}/{len(nonpol_tr_idx)}) "
+            f"= {n_ep_rows}/ep (pol {len(pol_tr_idx)/max(1,n_ep_rows)*100:.1f}%)"
+        )
+    else:
+        n_ep_rows = n_tr
+
+    total_steps = max(1, args.epochs * math.ceil(n_ep_rows / args.batch))
+    step_num = 0
+    coupled_l2 = 0.0 if args.adamw else args.l2
+    decoupled_wd = args.l2 if args.adamw else 0.0
+
     for epoch in range(1, args.epochs + 1):
-        idx = rng.permutation(n_tr)
+        if use_val_sub:
+            sub_np = rng.choice(nonpol_tr_idx, size=n_nonpol_keep, replace=False) if n_nonpol_keep > 0 else np.empty(0, dtype=np.int64)
+            idx = np.concatenate([pol_tr_idx, sub_np])
+            rng.shuffle(idx)
+        else:
+            idx = rng.permutation(n_tr)
         X_s = X_tr[idx]; Tv_s = Tv_tr[idx]; Tp_s = Tp_tr[idx]; hp_s = hp_tr[idx]; sw_s = sw_tr[idx]; pi_s = pi_tr[idx]
         epoch_v_loss = 0.0
         epoch_p_loss = 0.0
         n_batches = 0
         t0 = time.time()
-        for i in range(0, n_tr, args.batch):
+        for i in range(0, len(idx), args.batch):
             xb = X_s[i:i + args.batch]
             tvb = Tv_s[i:i + args.batch]
             tpb = Tp_s[i:i + args.batch]
@@ -775,9 +942,15 @@ def main() -> int:
             v_probs, p_probs, cache = model.forward(xb)
             epoch_v_loss += soft_cross_entropy(v_probs, tvb)
             epoch_p_loss += policy_cross_entropy(p_probs, tpb, hpb)
-            grads = model.backward(cache, tvb, tpb, hpb, args.l2, args.policy_alpha, wb,
-                                   )
-            model.adam_step(grads, args.lr)
+            grads = model.backward(cache, tvb, tpb, hpb, coupled_l2, args.policy_alpha, wb)
+            step_num += 1
+            eff_lr = args.lr
+            if args.warmup_steps > 0 and step_num <= args.warmup_steps:
+                eff_lr = args.lr * (step_num / args.warmup_steps)
+            elif args.lr_schedule == "cosine":
+                prog = (step_num - args.warmup_steps) / max(1, total_steps - args.warmup_steps)
+                eff_lr = args.lr * 0.5 * (1.0 + math.cos(math.pi * min(1.0, max(0.0, prog))))
+            model.adam_step(grads, eff_lr, weight_decay=decoupled_wd)
             n_batches += 1
 
         train_v = epoch_v_loss / max(n_batches, 1)
@@ -827,13 +1000,8 @@ def main() -> int:
             combined = val_v + args.policy_alpha * val_p
             if combined < best_val - 1e-4:
                 best_val = combined
-                snap_keys = ["W1", "b1", "W2", "b2", "Wv", "bv"]
-                if model.multi_policy:
-                    for i in range(N_POWERS):
-                        snap_keys += [f"Wp{i}", f"bp{i}"]
-                else:
-                    snap_keys += ["Wp", "bp"]
-                best_snap = {k: getattr(model, k).copy() for k in snap_keys}
+                best_ep = epoch
+                best_snap = make_snap()
                 stale = 0
             else:
                 stale += 1
@@ -850,9 +1018,9 @@ def main() -> int:
     out_path.parent.mkdir(parents=True, exist_ok=True)
     tmp_out_path = out_path.with_name(f".{out_path.name}.tmp")
     with open(tmp_out_path, "w") as f:
-        json.dump(model.to_json(d, args.hidden1, args.hidden2, 4, ACTION_DIM, iter_num=args.iter), f)
+        json.dump(model.to_json(d, args.hidden1, args.hidden2, 4, action_dim, iter_num=args.iter), f)
     os.replace(tmp_out_path, out_path)
-    print(f"\nsaved model to {args.out_path}\n")
+    print(f"\nsaved model (best ep {best_ep}, val {best_val:.4f}) to {args.out_path}\n")
     return 0
 
 

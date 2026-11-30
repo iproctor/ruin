@@ -49,7 +49,8 @@ describe('runMctsWithStats diagnostics', () => {
     });
 
     expect(stats.searchVisitCounts.length).toBeGreaterThan(0);
-    expect(stats.searchDebugRows).toHaveLength(stats.searchVisitCounts.length);
+    expect(stats.searchDebugRows.filter(row => row.visits > 0)).toHaveLength(stats.searchVisitCounts.length);
+    expect(stats.searchDebugRows.length).toBeGreaterThanOrEqual(stats.searchVisitCounts.length);
     expect(stats.searchDebugRows.every(row => row.action && Number.isFinite(row.visits))).toBe(true);
     expect(stats.rootTrace).toBeDefined();
     expect(stats.rootTrace!.length).toBeLessThanOrEqual(2);

@@ -29,6 +29,29 @@
 
 set -uo pipefail
 
+# Portable wrappers so the coordinator also runs cleanly on macOS (which lacks
+# GNU `timeout` and `stdbuf` by default).
+run_with_timeout() {
+  local secs="$1"; shift
+  if command -v timeout >/dev/null 2>&1; then
+    timeout --kill-after=60 "$secs" "$@"
+  elif command -v gtimeout >/dev/null 2>&1; then
+    gtimeout --kill-after=60 "$secs" "$@"
+  else
+    "$@"
+  fi
+}
+
+run_line_buffered() {
+  if command -v stdbuf >/dev/null 2>&1; then
+    stdbuf -oL "$@"
+  elif command -v gstdbuf >/dev/null 2>&1; then
+    gstdbuf -oL "$@"
+  else
+    "$@"
+  fi
+}
+
 WORKER_ID=${WORKER_ID:-0}
 # Batch size = 2 × WORKERS so every worker process does exactly 2 games per
 # batch (no idle workers, no fractional distribution). Coordinator has 16
@@ -59,6 +82,15 @@ RUIN_MLP_BF16=${RUIN_MLP_BF16:-1}
 export RUIN_MLP_BF16
 COLLECT_TIMEOUT=${COLLECT_TIMEOUT:-2400}
 TRAIN_THREADS=${TRAIN_THREADS:-8}
+# Model architecture: 'mlp' (legacy flat MLP) or 'graph' (v6 region-equivariant GNN).
+TRAIN_ARCH=${TRAIN_ARCH:-mlp}
+TRAIN_GRAPH_DIM=${TRAIN_GRAPH_DIM:-96}
+TRAIN_GRAPH_DK=${TRAIN_GRAPH_DK:-16}
+# Optional remote LAN worker offload for training (e.g. TRAIN_REMOTE_WORKER=1
+# pins training of all 4 powers in parallel onto W1 via scripts/lan_farm.py).
+TRAIN_REMOTE_WORKER=${TRAIN_REMOTE_WORKER:-}
+LAN_FARM_SERVER=${LAN_FARM_SERVER:-http://127.0.0.1:8765}
+LAN_FARM_ADVERTISE=${LAN_FARM_ADVERTISE:-}
 # Optional CPU pin for train_mlp (taskset list). On the i9 coordinator, BLAS
 # threads that land on E-cores stall every synchronous matmul; pin to the
 # P-core hyperthreads (0-15) there.
@@ -161,6 +193,7 @@ export WINNER_BONUS_WEIGHT
 ALL_POWERS=(xarm gormen tenzen lasha)
 
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
+export PATH="$ROOT/packages/server/node_modules/.bin:$ROOT/node_modules/.bin:$PATH"
 DATA_DIR="$ROOT/packages/ai/data"
 INBOX="$DATA_DIR/inbox"
 ARCHIVE="$DATA_DIR/archive"
@@ -303,13 +336,13 @@ while true; do
   else
     BATCH_COUNTER=$((BATCH_COUNTER + 1))
     TS=$(date +%s)
-    SEED=$((WORKER_ID * 100000000 + BATCH_COUNTER * 1000))
+    SEED=$(( (WORKER_ID * 100000000 + (TS % 1000000) * 100 + (BATCH_COUNTER % 100)) & 0x7fffffff ))
     BATCH_FILE="${INBOX}/training_W${WORKER_ID}_b$(printf '%05d' "$BATCH_COUNTER")_t${TS}.jsonl"
     rm -f "$DATA_DIR/training.jsonl"
 
     T0=$(date +%s)
     echo "[$(date +%H:%M:%S)] [coord] collecting batch ${BATCH_COUNTER} (${GAMES_PER_BATCH} games, seed ${SEED})" | tee -a "$LOG_FILE"
-  if ! timeout --kill-after=60 "$COLLECT_TIMEOUT" pnpm collect:parallel --games "$GAMES_PER_BATCH" --seed "$SEED" \
+  if ! run_with_timeout "$COLLECT_TIMEOUT" pnpm collect:parallel --games "$GAMES_PER_BATCH" --seed "$SEED" \
       --workers "$WORKERS" \
       --dirichlet-weight 0.25 \
       --full-search-prob "$POLICY_FULL_SEARCH_PROB_XARM" \
@@ -388,11 +421,60 @@ while true; do
   echo "[iter $ITER] training on ${TOTAL} samples (${NEW_COUNT} new + archive fill)" | tee -a "$LOG_FILE"
 
 
-  # 3b. Train all 4 power heads from the same batch. Each train_mlp.py
-  # invocation filters samples to that power and updates only its own
-  # model_<power>.json. Sequential to keep CPU usage bounded.
+  # 3b. Train all 4 power heads from the same batch. When TRAIN_REMOTE_WORKER
+  # is set, offload all 4 powers in parallel to that fast LAN worker via
+  # lan_farm.py; otherwise train sequentially on this box.
   DATA_GEN_ITER=$((ITER - 1))
   TRAIN_OK=1
+  if [ -n "$TRAIN_REMOTE_WORKER" ]; then
+    RT_T0=$(date +%s)
+    RT_OUT=$(mktemp -d "${TMPDIR:-/tmp}/coord_rtrain_XXXXXX")
+    RT_ADV="$LAN_FARM_ADVERTISE"
+    if [ -z "$RT_ADV" ]; then
+      RT_IP=$(python3 -c 'import sys; sys.path.insert(0, "scripts"); import lan_farm; print(lan_farm.detect_lan_ip())' 2>/dev/null || echo 127.0.0.1)
+      RT_PORT=$(echo "$LAN_FARM_SERVER" | sed -E 's|.*:([0-9]+).*|\1|')
+      RT_ADV="http://${RT_IP}:${RT_PORT:-8765}"
+    fi
+    FRESH_STR=""
+    [ -f "$DATA_DIR/fresh_powers" ] && FRESH_STR=$(tr '\n' ',' < "$DATA_DIR/fresh_powers")
+    echo "[iter $ITER] offloading 4-power training to worker ${TRAIN_REMOTE_WORKER} via ${RT_ADV}..." | tee -a "$LOG_FILE"
+    if python3 scripts/lan_farm.py --server "$LAN_FARM_SERVER" submit shell \
+        --worker "$TRAIN_REMOTE_WORKER" --priority 100 --sync-models \
+        --label "train-iter-${ITER}" --out-dir "$RT_OUT" --timeout 3600 --wait \
+        --env "DATA_URL=${RT_ADV}/api/data/training_recent.jsonl" \
+        --env "ITER=${ITER}" \
+        --env "TRAIN_ARCH=${TRAIN_ARCH}" \
+        --env "TRAIN_GRAPH_DIM=${TRAIN_GRAPH_DIM}" \
+        --env "TRAIN_GRAPH_DK=${TRAIN_GRAPH_DK}" \
+        --env "TRAIN_EPOCHS=${TRAIN_EPOCHS}" \
+        --env "TRAIN_LR=${TRAIN_LR:-5e-4}" \
+        --env "Q_BLEND=${Q_BLEND}" \
+        --env "POLICY_ALPHA_XARM=${POLICY_ALPHA_XARM}" \
+        --env "POLICY_ALPHA_NON_XARM=${POLICY_ALPHA_NON_XARM}" \
+        --env "SKIP_TRAIN_POWERS=${SKIP_TRAIN_POWERS}" \
+        --env "FRESH_POWERS=${FRESH_STR}" \
+        "bash scripts/remote-train-iter.sh" 2>&1 | tee -a "$LOG_FILE"; then
+      [ -f "$RT_OUT/train_summary.log" ] && cat "$RT_OUT/train_summary.log" >> "$LOG_FILE"
+      for POWER in "${ALL_POWERS[@]}"; do
+        if [[ " ${SKIP_TRAIN_POWERS//,/ } " == *" $POWER "* ]]; then
+          continue
+        fi
+        if [ -s "$RT_OUT/model_${POWER}.json" ]; then
+          mv "$RT_OUT/model_${POWER}.json" "$DATA_DIR/model_${POWER}.json"
+          cp "$DATA_DIR/model_${POWER}.json" "$DATA_DIR/model_${POWER}_iter_${ITER_TAG}.json"
+        else
+          echo "  ! remote training missing model_${POWER}.json" | tee -a "$LOG_FILE"
+          TRAIN_OK=0
+        fi
+      done
+      RT_T1=$(date +%s)
+      [ "$TRAIN_OK" -eq 1 ] && echo "[iter $ITER] remote 4-power training finished in $((RT_T1 - RT_T0))s" | tee -a "$LOG_FILE"
+    else
+      echo "  ! remote training job failed on worker ${TRAIN_REMOTE_WORKER}" | tee -a "$LOG_FILE"
+      TRAIN_OK=0
+    fi
+    rm -rf "$RT_OUT"
+  else
   for POWER in "${ALL_POWERS[@]}"; do
     if [[ " ${SKIP_TRAIN_POWERS//,/ } " == *" $POWER "* ]]; then
       echo "[iter $ITER] $POWER: frozen (SKIP_TRAIN_POWERS)" | tee -a "$LOG_FILE"
@@ -441,13 +523,17 @@ print(len(ls[0]['W'][0]) if ls else 0)" "$WARM_SRC" 2>/dev/null)
     esac
     TASKSET_PREFIX=()
     [ -n "$TRAIN_CPUS" ] && TASKSET_PREFIX=(taskset -c "$TRAIN_CPUS")
-    if ! "${TASKSET_PREFIX[@]}" stdbuf -oL python3 -u packages/ai/scripts/train_mlp.py \
+    ARCH_ARGS=()
+    if [ "$TRAIN_ARCH" = "graph" ]; then
+      ARCH_ARGS=(--arch graph --graph-dim "$TRAIN_GRAPH_DIM" --graph-dk "$TRAIN_GRAPH_DK" --adamw --l2 1e-2 --lr-schedule cosine --warmup-steps 20)
+    fi
+    if ! ${TASKSET_PREFIX[@]+"${TASKSET_PREFIX[@]}"} run_line_buffered python3 -u packages/ai/scripts/train_mlp.py \
         --in "$RECENT_FILE" --out "$TRAIN_OUT" \
-        --iter "$ITER" --power "$POWER" --warm-start "$EFFECTIVE_WARM" \
-        --scalar-value --lr 5e-4 --policy-alpha "$POLICY_ALPHA" --q-blend "$Q_BLEND" \
+        --iter "$ITER" --seed "$ITER" --power "$POWER" --warm-start "$EFFECTIVE_WARM" \
+        --scalar-value --lr "${TRAIN_LR:-5e-4}" --policy-alpha "$POLICY_ALPHA" --q-blend "$Q_BLEND" \
         --epochs "$TRAIN_EPOCHS" --batch 512 \
-        "${HIDDEN_ARGS[@]}" 2>&1 \
-        | grep --line-buffered -E "^(loaded|baseline|ep |saved|class |avg rank|reweight|policy rows|policy alpha|avg target|--power|warm-)" \
+        ${HIDDEN_ARGS[@]+"${HIDDEN_ARGS[@]}"} ${ARCH_ARGS[@]+"${ARCH_ARGS[@]}"} 2>&1 \
+        | grep --line-buffered -E "^(loaded|baseline|ep |saved|class |avg rank|reweight|policy rows|policy alpha|avg target|--power|warm-|\[arch\]|\[viewpoint\]|\[warm-start\]|\[ERROR\]|Traceback)" \
         | tee -a "$LOG_FILE"; then
       echo "  ! training failed for $POWER" | tee -a "$LOG_FILE"
       TRAIN_OK=0
@@ -462,6 +548,7 @@ print(len(ls[0]['W'][0]) if ls else 0)" "$WARM_SRC" 2>/dev/null)
     # the HOF with marginal/regressed iters that pass training metrics but
     # fail head-to-head against the known-good ref set.
   done
+  fi
   [ "$TRAIN_OK" -ne 1 ] && continue
 
   # Consume one-shot fresh_powers marker after all powers trained.

@@ -213,7 +213,7 @@ while true; do
   # 2. Dispatch on task.
   BATCH_COUNTER=$((BATCH_COUNTER + 1))
   TS=$(date +%s)
-  SEED=$((WORKER_ID * 100000000 + BATCH_COUNTER * 1000))
+  SEED=$(( (WORKER_ID * 100000000 + (TS % 1000000) * 100 + (BATCH_COUNTER % 100)) & 0x7fffffff ))
 
   case "$TASK" in
     collect)

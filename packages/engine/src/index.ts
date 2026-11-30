@@ -39,6 +39,6 @@ export {
   CHAOS_CARDS, WORLD_CARDS, UPGRADES, FOLLOWERS,
   REGIONS, REGION_ORDER, ADJACENCY,
   THREAT_DIALS,
-  RUINATION_CARDS,
+  RUINATION_CARDS, CORRUPTION_RUIN_THRESHOLD,
 } from './constants.js';
 export type { CardDef, WorldCardDef, UpgradeDef, DialPosition, DialInstruction, RuinationCard } from './constants.js';

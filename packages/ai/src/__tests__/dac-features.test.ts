@@ -19,9 +19,9 @@ import { extractFeatures, FEATURE_DIM, POWERS } from '../learn/features.js';
 const PER_POWER = 20 + UPGRADES.length;
 const GLOBAL_DIMS = 4;
 const OPTIMISTIC_DAC_OFFSET = (p: Power) => GLOBAL_DIMS + POWERS.indexOf(p) * PER_POWER + 2;
-const DOUBLE_TICK_START = FEATURE_DIM - 12;
-const EXPECTED_DAC_START = FEATURE_DIM - 8;
-const EXPECTED_DOUBLE_TICK_START = FEATURE_DIM - 4;
+const DOUBLE_TICK_START = FEATURE_DIM - 16;
+const EXPECTED_DAC_START = FEATURE_DIM - 12;
+const EXPECTED_DOUBLE_TICK_START = FEATURE_DIM - 8;
 
 function readBlock(v: Float32Array, start: number): Record<Power, number> {
   return {

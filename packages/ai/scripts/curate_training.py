@@ -218,12 +218,13 @@ def main() -> int:
         if len(chosen) >= max_samples:
             break
 
+    # Only curate on state/search properties (x, round, visit distribution) —
+    # NEVER on final game outcomes (behind/close), which creates selection bias
+    # on E[t | x, selected] and systematically distorts the value head.
     strata = [
         ("high_info_policy", 0.25),
         ("late", 0.18),
-        ("behind", 0.15),
-        ("close", 0.12),
-        ("near_ruin", 0.10),
+        ("near_ruin", 0.12),
     ]
     for name, frac in strata:
         candidates = [i for i, info in enumerate(infos) if info[name] and info["complete"]]

@@ -58,9 +58,22 @@ export interface NativeMlpBf16 {
   ) => number;
 }
 
+export interface NativeGraphRegion {
+  create: (
+    D: number, DK: number, rf: number, gf: number, leakySlope: number,
+    ridx: Int32Array, gidx: Int32Array,
+    adj: Float32Array, adjNorm: Float32Array,
+    packedWeights: Float32Array,
+  ) => unknown;
+  destroy: (handle: unknown) => void;
+  valueOnly: (handle: unknown, input: Float32Array, inputLen: number) => number;
+  forward: (handle: unknown, input: Float32Array, inputLen: number, policyOut: Float32Array) => number;
+}
+
 let cached: NativeMlpForward | null | undefined = undefined;
 let cachedBf16: NativeMlpBf16 | null | undefined = undefined;
 let cachedValueOnly: NativeMlpValueOnly | null | undefined = undefined;
+let cachedGraphRegion: NativeGraphRegion | null | undefined = undefined;
 
 function findLibPath(): string | null {
   // Walk up from this file's directory until we find packages/ai/native/libmlp.*
@@ -119,6 +132,15 @@ export function loadNativeMlp(): NativeMlpForward | null {
     } catch {
       cachedBf16 = null; // older libmlp without bf16 symbols
     }
+    try {
+      const grCreate = lib.func('void* graph_region_create(int, int, int, int, float, int*, int*, float*, float*, float*)');
+      const grDestroy = lib.func('void graph_region_destroy(void*)');
+      const grVal = lib.func('float graph_region_value_only(void*, float*, int)');
+      const grFwd = lib.func('float graph_region_forward(void*, float*, int, float*)');
+      cachedGraphRegion = { create: grCreate, destroy: grDestroy, valueOnly: grVal, forward: grFwd };
+    } catch {
+      cachedGraphRegion = null; // older libmlp without graph_region symbols
+    }
     console.log(`[ai] native MLP loaded: ${libPath}`);
     return cached;
   } catch (err) {
@@ -143,6 +165,12 @@ export function loadNativeMlpBf16(): NativeMlpBf16 | null {
   if (process.env.RUIN_MLP_BF16 !== '1') return null;
   if (cached === undefined) loadNativeMlp();
   return cachedBf16 ?? null;
+}
+
+export function loadNativeGraphRegion(): NativeGraphRegion | null {
+  if (process.env.RUIN_DISABLE_NATIVE === '1') return null;
+  if (cached === undefined) loadNativeMlp();
+  return cachedGraphRegion ?? null;
 }
 
 /** fp32 → bfloat16 with round-to-nearest-even (NaN-safe enough for weights). */

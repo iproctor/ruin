@@ -184,16 +184,24 @@ const DOUBLE_TICK_DIMS = POWERS.length;
 const EXPECTED_DAC_DIMS = POWERS.length;
 const EXPECTED_DOUBLE_TICK_DIMS = POWERS.length;
 
-// Offset of the viewpoint hand block within the full feature vector. The
-// hand encoding is the only viewpoint-dependent slice; everything before and
-// after this range is identical across viewpoints. Used by
+// Acting power one-hot (whose turn it is: state.pendingAction?.waitingFor).
+// Appended at the end so legacy 866-dim models keep loading via zero-pad.
+// Without this, a power's value model evaluated from its own viewpoint on all
+// 4 players' turns cannot distinguish its own turn from an opponent's turn.
+const ACTING_POWER_DIMS = POWERS.length;
+
+// Offset and width of the viewpoint hand block within the full feature vector.
+// The hand encoding is the only viewpoint-dependent slice; everything before
+// and after this range is identical across viewpoints. Used by
 // extractFeaturesAllPowers to clone one base vector and re-encode just the
-// hand for each of the 4 viewpoints.
+// hand for each of the 4 viewpoints, and by train_mlp.py to swap in the target
+// power's true hand on every row.
 export const HAND_BLOCK_OFFSET =
   GLOBAL_DIMS +
   POWERS.length * PER_POWER +
   REGION_ORDER.length * PER_REGION +
   WORLD_TRACK_DIMS;
+export const HAND_BLOCK_DIM = VIEWPOINT_HAND_DIMS;
 
 export const FEATURE_DIM =
   GLOBAL_DIMS +
@@ -209,7 +217,10 @@ export const FEATURE_DIM =
   SUMMONING_TURNS_DIMS +
   DOUBLE_TICK_DIMS +
   EXPECTED_DAC_DIMS +
-  EXPECTED_DOUBLE_TICK_DIMS;
+  EXPECTED_DOUBLE_TICK_DIMS +
+  ACTING_POWER_DIMS;
+
+export const ACTING_POWER_OFFSET = FEATURE_DIM - ACTING_POWER_DIMS;
 
 // ── Helpers ──────────────────────────────────────────────────────────────────
 
@@ -810,10 +821,33 @@ export function extractFeatures(state: GameState, viewpoint: Power): Float32Arra
     out[i++] = p === expUniqueLeader ? 1 : 0;
   }
 
+  // ── Acting power one-hot (whose turn it is) ────────────────────────────
+  const waitingFor = state.pendingAction?.waitingFor ?? null;
+  for (const p of POWERS) {
+    out[i++] = p === waitingFor ? 1 : 0;
+  }
+
   if (i !== FEATURE_DIM) {
     throw new Error(`feature dim mismatch: wrote ${i}, expected ${FEATURE_DIM}`);
   }
   return out;
+}
+
+/**
+ * Sorted unique chaos-card indices (in [0, HAND_BLOCK_DIM)) currently in
+ * `power`'s hand. Stored compactly during self-play collection so each power's
+ * value trainer can populate its own viewpoint hand on every row, matching
+ * inference 100% without leaking opponent hands.
+ */
+export function handCardIndices(state: GameState, power: Power): number[] {
+  const ps = state.powers[power];
+  if (!ps || ps.hand.length === 0) return [];
+  const seen = new Set<number>();
+  for (const cardId of ps.hand) {
+    const idx = CHAOS_CARD_INDEX.get(cardId);
+    if (idx !== undefined) seen.add(idx);
+  }
+  return [...seen].sort((a, b) => a - b);
 }
 
 export function powerIndex(power: Power): number {

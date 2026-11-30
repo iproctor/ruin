@@ -16,7 +16,7 @@ import {
   type GameState, type Action, type Power, type GameEvent,
 } from '@ruin/engine';
 import { CARD_BY_ID } from '@ruin/engine';
-import { runMcts, greedyAction, loadModelForPower, type ModelJson } from '@ruin/ai';
+import { runMcts, greedyAction, loadModelForPower, loadPolicyModelForPower, type ModelJson } from '@ruin/ai';
 
 const args = process.argv.slice(2);
 function getArg(flag: string, fallback: string): string {
@@ -29,6 +29,7 @@ const iters = parseInt(getArg('--iter', '1000'), 10);
 const outPath = getArg('--out', '/tmp/audit.jsonl');
 const dataDir = path.resolve(getArg('--data-dir', 'packages/ai/data'));
 const lineupArg = getArg('--lineup', '');
+const policyLineupArg = getArg('--policy-lineup', '');
 // Per-power PUCT exploration constant override, e.g. --c gormen=0.7,tenzen=0.7
 // Per-power MCTS iteration override, e.g. --iters-power gormen=3000
 const itersOverride: Partial<Record<string, number>> = Object.fromEntries(
@@ -50,6 +51,10 @@ const rebOverride: Partial<Record<string, number>> = Object.fromEntries(
 const repOverride: Partial<Record<string, number>> = Object.fromEntries(
   getArg('--rep', '').split(',').filter(Boolean).map(kv => { const [p, v] = kv.split('='); return [p!, parseInt(v!, 10)]; }),
 );
+// Per-power shared-tree SO-IS-MCTS override, e.g. --ismcts gormen=1,xarm=1
+const ismctsOverride: Partial<Record<string, boolean>> = Object.fromEntries(
+  getArg('--ismcts', '').split(',').filter(Boolean).map(kv => { const [p, v] = kv.split('='); return [p!, v === '1' || v === 'true']; }),
+);
 const cOverride: Partial<Record<string, number>> = Object.fromEntries(
   getArg('--c', '').split(',').filter(Boolean).map(kv => { const [p, v] = kv.split('='); return [p!, parseFloat(v!)]; }),
 );
@@ -61,6 +66,10 @@ for (const kv of lineupArg.split(',').filter(Boolean)) {
   lineup[p] = path.resolve(f);
 }
 for (const p of ALL) loadModelForPower(p, JSON.parse(fs.readFileSync(lineup[p], 'utf-8')) as ModelJson);
+for (const kv of policyLineupArg.split(',').filter(Boolean)) {
+  const [p, f] = kv.split('=') as [Power, string];
+  loadPolicyModelForPower(p, JSON.parse(fs.readFileSync(path.resolve(f), 'utf-8')) as ModelJson);
+}
 
 const SUB = new Set([
   'battle_hit_assignment', 'tenzen_discard', 'dial_place_token', 'dial_remove_corruption',
@@ -100,7 +109,7 @@ for (let g = 0; g < games; g++) {
     let action: Action;
     if (pending.actionKind === 'summoning_action' || SUB.has(pending.actionKind)) {
       const c = cOverride[pending.waitingFor];
-      action = runMcts(state, pending.waitingFor, { iterations: itersOverride[pending.waitingFor] ?? iters, timeMs: 60000, rolloutDepth: -1, ...(c !== undefined ? { explorationC: c } : {}), ...(qnormOverride[pending.waitingFor] ? { normalizeQMinSpan: qnormOverride[pending.waitingFor] } : {}), ...(detOverride[pending.waitingFor] !== undefined ? { determinizations: detOverride[pending.waitingFor] } : {}), ...(rebOverride[pending.waitingFor] !== undefined ? { roundEndBlend: rebOverride[pending.waitingFor] } : {}), ...(repOverride[pending.waitingFor] !== undefined ? { roundEndPolicyActions: repOverride[pending.waitingFor] } : {}) });
+      action = runMcts(state, pending.waitingFor, { iterations: itersOverride[pending.waitingFor] ?? iters, timeMs: 60000, rolloutDepth: -1, ...(c !== undefined ? { explorationC: c } : {}), ...(qnormOverride[pending.waitingFor] ? { normalizeQMinSpan: qnormOverride[pending.waitingFor] } : {}), ...(detOverride[pending.waitingFor] !== undefined ? { determinizations: detOverride[pending.waitingFor] } : {}), ...(ismctsOverride[pending.waitingFor] ? { sharedTreeDeterminize: true } : {}), ...(rebOverride[pending.waitingFor] !== undefined ? { roundEndBlend: rebOverride[pending.waitingFor] } : {}), ...(repOverride[pending.waitingFor] !== undefined ? { roundEndPolicyActions: repOverride[pending.waitingFor] } : {}) });
     } else {
       action = greedyAction(state, pending.waitingFor);
     }

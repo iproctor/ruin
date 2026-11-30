@@ -21,6 +21,7 @@ import { extractFeatures, extractFeaturesAllPowers, powerIndex, POWERS } from '.
 
 let cachedModel: Mlp | null = null;
 const perPowerModels: Map<Power, Mlp> = new Map();
+const perPowerPolicyModels: Map<Power, Mlp> = new Map();
 
 export function loadModel(json: ModelJson): void {
   cachedModel = Mlp.fromJson(json);
@@ -30,13 +31,19 @@ export function loadModelForPower(power: Power, json: ModelJson): void {
   perPowerModels.set(power, Mlp.fromJson(json));
 }
 
+export function loadPolicyModelForPower(power: Power, json: ModelJson): void {
+  perPowerPolicyModels.set(power, Mlp.fromJson(json));
+}
+
 export function clearModel(): void {
   cachedModel = null;
   perPowerModels.clear();
+  perPowerPolicyModels.clear();
 }
 
 export function clearPerPowerModels(): void {
   perPowerModels.clear();
+  perPowerPolicyModels.clear();
 }
 
 export function hasModel(): boolean {
@@ -48,7 +55,7 @@ export function modelForPowerLoaded(power: Power): boolean {
 }
 
 export function hasPolicyHeadFor(power: Power): boolean {
-  const model = perPowerModels.get(power) ?? cachedModel;
+  const model = perPowerPolicyModels.get(power) ?? perPowerModels.get(power) ?? cachedModel;
   return model !== null && model !== undefined && model.hasPolicyHead();
 }
 
@@ -134,10 +141,18 @@ export function evaluateAllPowersAndPolicyLearned(
       throw new Error(`evaluateLearned: no model loaded for ${p}`);
     }
 
-    if (p === policyPower && model.hasPolicyHead()) {
-      const out = model.forwardWithPolicy(features[p], p);
-      values[p] = valueForPowerOutput(out.value, p);
-      policy = out.policy;
+    if (p === policyPower) {
+      const polOverride = perPowerPolicyModels.get(p);
+      if (polOverride && polOverride.hasPolicyHead()) {
+        values[p] = model.forwardValue(features[p], powerIndex(p));
+        policy = polOverride.forwardWithPolicy(features[p], p).policy;
+      } else if (model.hasPolicyHead()) {
+        const out = model.forwardWithPolicy(features[p], p);
+        values[p] = valueForPowerOutput(out.value, p);
+        policy = out.policy;
+      } else {
+        values[p] = model.forwardValue(features[p], powerIndex(p));
+      }
     } else {
       values[p] = model.forwardValue(features[p], powerIndex(p));
     }
@@ -152,7 +167,7 @@ export function evaluateAllPowersAndPolicyLearned(
  * or no model is loaded — caller should fall back to uniform priors.
  */
 export function policyForState(state: GameState, power: Power): Float32Array | null {
-  const model = perPowerModels.get(power) ?? cachedModel;
+  const model = perPowerPolicyModels.get(power) ?? perPowerModels.get(power) ?? cachedModel;
   if (model === null || model === undefined) return null;
   if (!model.hasPolicyHead()) return null;
   const x = extractFeatures(state, power);

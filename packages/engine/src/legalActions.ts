@@ -1,5 +1,5 @@
 import type {
-  GameState, Power, Action, RegionId,
+  GameState, Power, Action, RegionId, FollowerInstance,
   SummonFigureAction, PlayCardAction, SummoningPassAction,
   TenzenDiscardAction, WorldChoiceAction, CorruptionHarvestChoiceAction,
   UpgradeChoiceAction, CardOnPlayChoiceAction, TokenType, BattleHitAssignmentAction,
@@ -696,6 +696,31 @@ export function sampleLegalSummoningAction(
  * one valid option, else null. Used by getLegalActions to bundle the choice
  * into the play-card action so the resolver can skip the pendingAction pause.
  */
+/**
+ * Deduplicate functionally identical followers within a single region for
+ * on-play targeting choices (Teleport, Fate Shield, Narcotic Musk).
+ * Two followers with identical (power, controller, class, protected, tipped,
+ * warFrenzyHits, freeRedeployUsed) produce indistinguishable game states.
+ */
+function dedupFollowersForChoice(
+  state: GameState,
+  followers: FollowerInstance[],
+): FollowerInstance[] {
+  if (followers.length <= 1) return followers;
+  const seen = new Set<string>();
+  const out: FollowerInstance[] = [];
+  for (const f of followers) {
+    const freeRedeployUsed =
+      (state.powers[f.power]?.freeRedeployIds ?? []).includes(f.id) ? 1 : 0;
+    const key = `${f.power}|${f.controlledBy ?? f.power}|${f.class}|${f.protected ? 1 : 0}|${f.tipped ? 1 : 0}|${f.warFrenzyHits}|${freeRedeployUsed}`;
+    if (!seen.has(key)) {
+      seen.add(key);
+      out.push(f);
+    }
+  }
+  return out;
+}
+
 function uniqueOnPlayChoice(
   state: GameState,
   cardId: string,
@@ -710,13 +735,16 @@ function uniqueOnPlayChoice(
       return opponents.length === 1 ? { targetPower: opponents[0] } : null;
     }
     case 'tenzen_fate_shield': {
-      const ownFigures = followersInRegion(state, regionId, power);
+      const ownFigures = dedupFollowersForChoice(state, followersInRegion(state, regionId, power));
       return ownFigures.length === 1 ? { followerId: ownFigures[0]!.id } : null;
     }
     case 'lasha_narcotic_musk': {
       // Target an enemy cultist in the region
-      const targets = followersInRegion(state, regionId).filter(f =>
-        f.class === 'cultist' && (f.controlledBy ?? f.power) !== 'lasha',
+      const targets = dedupFollowersForChoice(
+        state,
+        followersInRegion(state, regionId).filter(f =>
+          f.class === 'cultist' && (f.controlledBy ?? f.power) !== 'lasha',
+        ),
       );
       return targets.length === 1 ? { followerId: targets[0]!.id } : null;
     }
@@ -888,8 +916,11 @@ function getCardOnPlayChoiceActions(
     }
 
     case 'tenzen_teleport': {
-      const moveable = followersInRegion(state, regionId).filter(
-        f => f.class === 'cultist' || f.class === 'warrior'
+      const moveable = dedupFollowersForChoice(
+        state,
+        followersInRegion(state, regionId).filter(
+          f => f.class === 'cultist' || f.class === 'warrior'
+        ),
       );
       for (const f of moveable) {
         for (const dest of REGION_ORDER) {
@@ -913,7 +944,7 @@ function getCardOnPlayChoiceActions(
     }
 
     case 'tenzen_fate_shield': {
-      const ownFigures = followersInRegion(state, regionId, power);
+      const ownFigures = dedupFollowersForChoice(state, followersInRegion(state, regionId, power));
       for (const f of ownFigures) {
         actions.push({ ...base, choices: { followerId: f.id } });
       }
@@ -941,8 +972,11 @@ function getCardOnPlayChoiceActions(
     }
 
     case 'lasha_narcotic_musk': {
-      const targets = followersInRegion(state, regionId).filter(
-        f => f.class === 'cultist' && (f.controlledBy ?? f.power) !== power
+      const targets = dedupFollowersForChoice(
+        state,
+        followersInRegion(state, regionId).filter(
+          f => f.class === 'cultist' && (f.controlledBy ?? f.power) !== power
+        ),
       );
       for (const f of targets) {
         actions.push({ ...base, choices: { followerId: f.id } });

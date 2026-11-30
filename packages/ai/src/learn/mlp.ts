@@ -1,5 +1,8 @@
 import { FEATURE_DIM, POWERS } from './features.js';
-import { loadNativeMlp, loadNativeMlpValueOnly, loadNativeMlpBf16, toBf16, type NativeMlpForward, type NativeMlpValueOnly } from './native-mlp.js';
+import {
+  loadNativeMlp, loadNativeMlpValueOnly, loadNativeMlpBf16, loadNativeGraphRegion, toBf16,
+  type NativeMlpForward, type NativeMlpValueOnly, type NativeGraphRegion,
+} from './native-mlp.js';
 
 /**
  * MLP inference (pure TS, single-example forward pass).
@@ -11,7 +14,7 @@ import { loadNativeMlp, loadNativeMlpValueOnly, loadNativeMlpBf16, toBf16, type 
  * Only forward is implemented. Training lives in Python.
  */
 
-type Activation = 'relu' | 'softmax' | 'linear' | 'sigmoid';
+type Activation = 'relu' | 'leaky_relu' | 'softmax' | 'linear' | 'sigmoid';
 
 interface LayerJson {
   // Row-major: W[i_in][j_out] — Python's numpy .tolist() on (in, out) shape
@@ -68,6 +71,23 @@ export interface PerPowerBundleJson {
   models: Record<string, DualHeadMlpJson>;
 }
 
+// v6: Region-Equivariant Graph Network (GraphRegionNet).
+export interface GraphRegionJson {
+  version: 6;
+  type: 'graph_region';
+  featureDim: number;
+  actionDim: number;
+  iter?: number;
+  D: number;
+  DK: number;
+  leakySlope: number;
+  regionIndices: number[][];
+  globalIndices: number[];
+  adj: number[][];
+  adjNorm: number[][];
+  weights: Record<string, number[] | number[][]>;
+}
+
 // Legacy v1 format for backward compat
 export interface LinearJson {
   version: 1;
@@ -77,7 +97,7 @@ export interface LinearJson {
   b: number[];
 }
 
-export type ModelJson = MlpJson | DualHeadMlpJson | MultiPolicyMlpJson | PerPowerBundleJson | LinearJson;
+export type ModelJson = MlpJson | DualHeadMlpJson | MultiPolicyMlpJson | PerPowerBundleJson | GraphRegionJson | LinearJson;
 
 const FLT_MIN = 1.1754943508222875e-38;
 
@@ -120,6 +140,8 @@ function applyLayer(input: Float32Array, layer: CompiledLayer, out: Float32Array
   }
   if (layer.activation === 'relu') {
     for (let j = 0; j < outDim; j++) if (out[j]! < 0) out[j] = 0;
+  } else if (layer.activation === 'leaky_relu') {
+    for (let j = 0; j < outDim; j++) if (out[j]! < 0) out[j] = 0.01 * out[j]!;
   } else if (layer.activation === 'softmax') {
     let maxv = out[0]!;
     for (let j = 1; j < outDim; j++) if (out[j]! > maxv) maxv = out[j]!;
@@ -185,6 +207,8 @@ export class Mlp {
     this.nativeOk = (
       this.native !== null
       && this.layers.length === 3
+      && this.layers[0]!.activation === 'relu'
+      && this.layers[1]!.activation === 'relu'
       && this.policyChain.length <= 1
       && (this.perPowerPolicyHeads === null || this.perPowerPolicyHeads.size === 0)
     );
@@ -383,6 +407,9 @@ export class Mlp {
       const first = Object.values(j.models)[0]!;
       return Mlp.fromJson(first);
     }
+    if ((j as GraphRegionJson).version === 6 && (j as GraphRegionJson).type === 'graph_region') {
+      return new GraphRegionMlp(j as GraphRegionJson) as unknown as Mlp;
+    }
 
     // Allow older models (smaller featureDim) to load by zero-padding the
     // first layer's W1 rows for the new feature positions. New features then
@@ -453,5 +480,353 @@ export class Mlp {
     }
 
     return new Mlp(compiled, policyChain, perPowerPolicyHeads);
+  }
+}
+
+// ── GraphRegionMlp (v6: region-equivariant GNN) ──────────────────────────────
+
+const GRAPH_WEIGHT_ORDER = [
+  'Wg', 'bg', 'gg', 'btg',
+  'Wr', 'Wgr', 'br', 'gr', 'btr',
+  'Wmp1a', 'bmp1a', 'gmp1', 'btmp1', 'Wmp1b', 'bmp1b',
+  'Wmp2a', 'bmp2a', 'gmp2', 'btmp2', 'Wmp2b', 'bmp2b',
+  'W_res', 'b_res', 'W_card', 'b_card',
+  'W_msrc', 'W_mdst', 'b_mv', 'W_mq', 'W_mk', 'adj_b',
+  'W_pass', 'b_pass',
+  'Wv1', 'bv1', 'gv1', 'btv1', 'Wv2', 'bv2',
+] as const;
+
+function flattenParam(v: number[] | number[][]): Float32Array {
+  if (v.length === 0) return new Float32Array(0);
+  if (Array.isArray(v[0])) {
+    const mat = v as number[][];
+    const rows = mat.length;
+    const cols = mat[0]!.length;
+    const out = new Float32Array(rows * cols);
+    for (let i = 0; i < rows; i++) {
+      const row = mat[i]!;
+      for (let j = 0; j < cols; j++) out[i * cols + j] = row[j]!;
+    }
+    flushDenormals(out);
+    return out;
+  }
+  const arr = new Float32Array(v as number[]);
+  flushDenormals(arr);
+  return arr;
+}
+
+function lnLreluInplace(x: Float32Array, off: number, gamma: Float32Array, beta: Float32Array, n: number, slope: number): void {
+  let mean = 0;
+  for (let i = 0; i < n; i++) mean += x[off + i]!;
+  mean /= n;
+  let vr = 0;
+  for (let i = 0; i < n; i++) {
+    const d = x[off + i]! - mean;
+    vr += d * d;
+  }
+  const invStd = 1 / Math.sqrt(vr / n + 1e-5);
+  for (let i = 0; i < n; i++) {
+    const y = (x[off + i]! - mean) * invStd * gamma[i]! + beta[i]!;
+    x[off + i] = y > 0 ? y : slope * y;
+  }
+}
+
+function linearInto(
+  inp: Float32Array, inpOff: number,
+  W: Float32Array, b: Float32Array | null,
+  out: Float32Array, outOff: number,
+  inDim: number, outDim: number,
+): void {
+  if (b !== null) {
+    for (let j = 0; j < outDim; j++) out[outOff + j] = b[j]!;
+  } else {
+    for (let j = 0; j < outDim; j++) out[outOff + j] = 0;
+  }
+  for (let i = 0; i < inDim; i++) {
+    const xi = inp[inpOff + i]!;
+    if (xi === 0) continue;
+    const rowOff = i * outDim;
+    for (let j = 0; j < outDim; j++) out[outOff + j]! += W[rowOff + j]! * xi;
+  }
+}
+
+class GraphRegionMlp {
+  private D: number;
+  private DK: number;
+  private rf: number;
+  private gf: number;
+  private slope: number;
+  private ridx: Int32Array;
+  private gidx: Int32Array;
+  private adj: Float32Array;
+  private adjNorm: Float32Array;
+  private w: Record<string, Float32Array>;
+  private native: NativeGraphRegion | null;
+  private nativeHandle: unknown | null;
+  // JS fallback scratch buffers
+  private g: Float32Array;
+  private gProj: Float32Array;
+  private h: Float32Array;
+  private hNext: Float32Array;
+  private hMean: Float32Array;
+  private cat: Float32Array;
+  private aa: Float32Array;
+  private vpIn: Float32Array;
+  private av1: Float32Array;
+  private msrc: Float32Array;
+  private mdst: Float32Array;
+  private mq: Float32Array;
+  private mk: Float32Array;
+  private res3: Float32Array;
+  private card30: Float32Array;
+
+  constructor(j: GraphRegionJson) {
+    this.D = j.D;
+    this.DK = j.DK;
+    this.slope = j.leakySlope ?? 0.01;
+    this.rf = j.regionIndices[0]!.length;
+    this.gf = j.globalIndices.length;
+
+    this.ridx = new Int32Array(9 * this.rf);
+    for (let r = 0; r < 9; r++) {
+      const row = j.regionIndices[r]!;
+      for (let k = 0; k < this.rf; k++) this.ridx[r * this.rf + k] = row[k]!;
+    }
+    this.gidx = new Int32Array(j.globalIndices);
+
+    this.adj = new Float32Array(81);
+    this.adjNorm = new Float32Array(81);
+    for (let r = 0; r < 9; r++) {
+      for (let c = 0; c < 9; c++) {
+        this.adj[r * 9 + c] = j.adj[r]![c]!;
+        this.adjNorm[r * 9 + c] = j.adjNorm[r]![c]!;
+      }
+    }
+
+    this.w = {};
+    let totalWeights = 0;
+    for (const name of GRAPH_WEIGHT_ORDER) {
+      const arr = flattenParam(j.weights[name]!);
+      this.w[name] = arr;
+      totalWeights += arr.length;
+    }
+
+    const D = this.D;
+    const DK = this.DK;
+    this.g = new Float32Array(D);
+    this.gProj = new Float32Array(D);
+    this.h = new Float32Array(9 * D);
+    this.hNext = new Float32Array(9 * D);
+    this.hMean = new Float32Array(D);
+    this.cat = new Float32Array(3 * D);
+    this.aa = new Float32Array(D);
+    this.vpIn = new Float32Array(3 * D);
+    this.av1 = new Float32Array(D);
+    this.msrc = new Float32Array(27);
+    this.mdst = new Float32Array(27);
+    this.mq = new Float32Array(9 * 3 * DK);
+    this.mk = new Float32Array(9 * 3 * DK);
+    this.res3 = new Float32Array(3);
+    this.card30 = new Float32Array(30);
+
+    this.native = loadNativeGraphRegion();
+    this.nativeHandle = null;
+    if (this.native !== null) {
+      const packed = new Float32Array(totalWeights);
+      let off = 0;
+      for (const name of GRAPH_WEIGHT_ORDER) {
+        const arr = this.w[name]!;
+        packed.set(arr, off);
+        off += arr.length;
+      }
+      this.nativeHandle = this.native.create(
+        D, DK, this.rf, this.gf, this.slope,
+        this.ridx, this.gidx, this.adj, this.adjNorm, packed,
+      );
+    }
+  }
+
+  hasPolicyHead(): boolean {
+    return true;
+  }
+
+  private runTrunkJs(x: Float32Array): void {
+    const D = this.D;
+    const rf = this.rf;
+    const gf = this.gf;
+    const slope = this.slope;
+    const w = this.w;
+    const xLen = x.length;
+
+    // 1. Global encoder
+    const g = this.g;
+    g.set(w.bg!);
+    const Wg = w.Wg!;
+    for (let i = 0; i < gf; i++) {
+      const col = this.gidx[i]!;
+      if (col >= xLen) continue;
+      const xi = x[col]!;
+      if (xi === 0) continue;
+      const off = i * D;
+      for (let j = 0; j < D; j++) g[j]! += Wg[off + j]! * xi;
+    }
+    lnLreluInplace(g, 0, w.gg!, w.btg!, D, slope);
+
+    // Precompute g @ Wgr + br
+    linearInto(g, 0, w.Wgr!, w.br!, this.gProj, 0, D, D);
+
+    // 2. Region encoder
+    const h = this.h;
+    const Wr = w.Wr!;
+    for (let r = 0; r < 9; r++) {
+      const hOff = r * D;
+      h.set(this.gProj, hOff);
+      const rBase = r * rf;
+      for (let i = 0; i < rf; i++) {
+        const col = this.ridx[rBase + i]!;
+        if (col >= xLen) continue;
+        const xi = x[col]!;
+        if (xi === 0) continue;
+        const wOff = i * D;
+        for (let j = 0; j < D; j++) h[hOff + j]! += Wr[wOff + j]! * xi;
+      }
+      lnLreluInplace(h, hOff, w.gr!, w.btr!, D, slope);
+    }
+
+    // 3. Two residual MP layers
+    for (let layer = 1; layer <= 2; layer++) {
+      const Wa = w[`Wmp${layer}a`]!;
+      const ba = w[`bmp${layer}a`]!;
+      const gm = w[`gmp${layer}`]!;
+      const bt = w[`btmp${layer}`]!;
+      const Wb = w[`Wmp${layer}b`]!;
+      const bb = w[`bmp${layer}b`]!;
+
+      this.hMean.fill(0);
+      for (let r = 0; r < 9; r++) {
+        const hOff = r * D;
+        for (let j = 0; j < D; j++) this.hMean[j]! += h[hOff + j]!;
+      }
+      for (let j = 0; j < D; j++) this.hMean[j]! /= 9;
+
+      for (let r = 0; r < 9; r++) {
+        const hOff = r * D;
+        for (let j = 0; j < D; j++) {
+          this.cat[j] = h[hOff + j]!;
+          this.cat[D + j] = 0;
+          this.cat[2 * D + j] = this.hMean[j]!;
+        }
+        for (let u = 0; u < 9; u++) {
+          const aw = this.adjNorm[r * 9 + u]!;
+          if (aw === 0) continue;
+          const uOff = u * D;
+          for (let j = 0; j < D; j++) this.cat[D + j]! += aw * h[uOff + j]!;
+        }
+        linearInto(this.cat, 0, Wa, ba, this.aa, 0, 3 * D, D);
+        lnLreluInplace(this.aa, 0, gm, bt, D, slope);
+        linearInto(this.aa, 0, Wb, bb, this.hNext, hOff, D, D);
+        for (let j = 0; j < D; j++) this.hNext[hOff + j]! += h[hOff + j]!;
+      }
+      h.set(this.hNext);
+    }
+
+    // 4. Pool [mean(h), max(h), g]
+    for (let j = 0; j < D; j++) {
+      this.vpIn[j] = h[j]!;
+      this.vpIn[D + j] = h[j]!;
+      this.vpIn[2 * D + j] = g[j]!;
+    }
+    for (let r = 1; r < 9; r++) {
+      const hOff = r * D;
+      for (let j = 0; j < D; j++) {
+        const v = h[hOff + j]!;
+        this.vpIn[j]! += v;
+        if (v > this.vpIn[D + j]!) this.vpIn[D + j] = v;
+      }
+    }
+    for (let j = 0; j < D; j++) this.vpIn[j]! /= 9;
+  }
+
+  private valueHeadJs(): number {
+    const D = this.D;
+    const w = this.w;
+    linearInto(this.vpIn, 0, w.Wv1!, w.bv1!, this.av1, 0, 3 * D, D);
+    lnLreluInplace(this.av1, 0, w.gv1!, w.btv1!, D, this.slope);
+    let zv = w.bv2![0]!;
+    const Wv2 = w.Wv2!;
+    for (let i = 0; i < D; i++) zv += this.av1[i]! * Wv2[i]!;
+    if (zv > 30) zv = 30;
+    else if (zv < -30) zv = -30;
+    return 1 / (1 + Math.exp(-zv));
+  }
+
+  forwardValue(x: Float32Array, _powerIdx: number): number {
+    if (this.native !== null && this.nativeHandle !== null) {
+      return this.native.valueOnly(this.nativeHandle, x, x.length);
+    }
+    this.runTrunkJs(x);
+    return this.valueHeadJs();
+  }
+
+  forward(x: Float32Array): Float32Array {
+    return new Float32Array([this.forwardValue(x, 0)]);
+  }
+
+  forwardWithPolicy(x: Float32Array, _power?: string): { value: Float32Array; policy: Float32Array } {
+    const policy = new Float32Array(541);
+    if (this.native !== null && this.nativeHandle !== null) {
+      const v = this.native.forward(this.nativeHandle, x, x.length, policy);
+      return { value: new Float32Array([v]), policy };
+    }
+    this.runTrunkJs(x);
+    const v = this.valueHeadJs();
+    const D = this.D;
+    const DK = this.DK;
+    const w = this.w;
+    const h = this.h;
+    const scale = 1 / Math.sqrt(DK);
+
+    for (let r = 0; r < 9; r++) {
+      const hOff = r * D;
+      linearInto(h, hOff, w.W_res!, w.b_res!, this.res3, 0, D, 3);
+      for (let c = 0; c < 3; c++) policy[(c * 10) * 9 + r] = this.res3[c]!;
+
+      linearInto(h, hOff, w.W_card!, w.b_card!, this.card30, 0, D, 30);
+      for (let ci = 0; ci < 30; ci++) policy[270 + ci * 9 + r] = this.card30[ci]!;
+
+      linearInto(h, hOff, w.W_msrc!, null, this.msrc, r * 3, D, 3);
+      linearInto(h, hOff, w.W_mdst!, null, this.mdst, r * 3, D, 3);
+      linearInto(h, hOff, w.W_mq!, null, this.mq, r * 3 * DK, D, 3 * DK);
+      linearInto(h, hOff, w.W_mk!, null, this.mk, r * 3 * DK, D, 3 * DK);
+    }
+
+    for (let c = 0; c < 3; c++) {
+      const bm = w.b_mv![c]!;
+      const ab = w.adj_b![c]!;
+      for (let s = 0; s < 9; s++) {
+        const ms = this.msrc[s * 3 + c]!;
+        const qOff = s * 3 * DK + c * DK;
+        for (let r = 0; r < 9; r++) {
+          const kOff = r * 3 * DK + c * DK;
+          let dot = 0;
+          for (let k = 0; k < DK; k++) dot += this.mq[qOff + k]! * this.mk[kOff + k]!;
+          policy[(c * 10 + 1 + s) * 9 + r] =
+            ms + this.mdst[r * 3 + c]! + dot * scale + bm + ab * this.adj[s * 9 + r]!;
+        }
+      }
+    }
+
+    let passL = w.b_pass![0]!;
+    const Wp = w.W_pass!;
+    for (let i = 0; i < 3 * D; i++) passL += this.vpIn[i]! * Wp[i]!;
+    policy[540] = passL;
+
+    let maxv = policy[0]!;
+    for (let i = 1; i < 541; i++) if (policy[i]! > maxv) maxv = policy[i]!;
+    let sum = 0;
+    for (let i = 0; i < 541; i++) { policy[i] = Math.exp(policy[i]! - maxv); sum += policy[i]!; }
+    for (let i = 0; i < 541; i++) policy[i] = policy[i]! / sum;
+
+    return { value: new Float32Array([v]), policy };
   }
 }

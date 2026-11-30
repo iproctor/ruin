@@ -25,3 +25,4 @@ packages/ai/data/demos.jsonl
 # CPU profile dumps
 *.cpuprofile
 .claude/settings.local.json
+.lan-farm/

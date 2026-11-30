@@ -57,11 +57,19 @@ export function isPointlessAction(state: GameState, action: Action): boolean {
     }
   }
 
-  if (action.kind !== 'summoning_play_card') return false;
+  // Hidden Influence follow-up choice: when a Noble or Hero is present in the
+  // region, don't waste the 1-PP card moving a Peasant (cuts depth-2 branching
+  // 33-50% and matches the summoning-level filter below).
+  if (action.kind === 'card_on_play_choice' && action.cardId === 'lasha_hidden_influence') {
+    const token = (action.choices as { token?: string })?.token;
+    if (token === 'peasant') {
+      const reg = state.regions[action.regionId];
+      if (reg && reg.tokens.some(t => t === 'noble' || t === 'hero')) return true;
+    }
+    return false;
+  }
 
-  // 0-cost cards are never pointless — even if preconditions aren't ideal,
-  // they cycle the hand for free and occupy a card slot.
-  if (ZERO_COST_CARDS.has(action.cardId)) return false;
+  if (action.kind !== 'summoning_play_card') return false;
 
   const region = state.regions[action.toRegion];
   if (!region) return false;
@@ -72,6 +80,51 @@ export function isPointlessAction(state: GameState, action: Action): boolean {
   const enemyFigs = allFigs.filter(f => (f.controlledBy ?? f.power) !== power);
   const enemyCultists = enemyFigs.filter(f => f.class === 'cultist');
   const ownCorr = region.corruptionTokens[power] ?? 0;
+
+  // Soft filters for 0-cost on-play Tenzen cards with no magic symbol:
+  // only filter regions lacking a valid target when a region WITH one (and an
+  // open card slot) exists. Keeps unconditional +1 PP / hand-cycle plays legal
+  // when no target exists anywhere on the board, and leaves magic-symbol
+  // 0-cost cards (Changer of Fate, Pestilent Aura, Hollow Pact) untouched.
+  if (action.cardId === 'tenzen_siphon_power') {
+    const hasDrainableHere = enemyCultists.some(f => {
+      const ctrl = f.controlledBy ?? f.power;
+      return (state.powers[ctrl]?.powerPoints ?? 0) > 0;
+    });
+    if (!hasDrainableHere) {
+      const ALL_REGIONS = Object.keys(REGIONS) as RegionId[];
+      const betterRegionExists = ALL_REGIONS.some(r => {
+        if (r === action.toRegion) return false;
+        const reg = state.regions[r];
+        if (!reg || reg.ruinationCardIndex !== null) return false;
+        if (reg.chaosCards[0] !== null && reg.chaosCards[1] !== null) return false;
+        return followersInRegion(state, r).some(f => {
+          const ctrl = f.controlledBy ?? f.power;
+          return ctrl !== power && f.class === 'cultist' && (state.powers[ctrl]?.powerPoints ?? 0) > 0;
+        });
+      });
+      if (betterRegionExists) return true;
+    }
+    return false;
+  }
+  if (action.cardId === 'tenzen_fate_shield') {
+    if (ownFigs.length === 0) {
+      const ALL_REGIONS = Object.keys(REGIONS) as RegionId[];
+      const betterRegionExists = ALL_REGIONS.some(r => {
+        if (r === action.toRegion) return false;
+        const reg = state.regions[r];
+        if (!reg || reg.ruinationCardIndex !== null) return false;
+        if (reg.chaosCards[0] !== null && reg.chaosCards[1] !== null) return false;
+        return followersInRegion(state, r, power).length > 0;
+      });
+      if (betterRegionExists) return true;
+    }
+    return false;
+  }
+
+  // 0-cost cards are never pointless — even if preconditions aren't ideal,
+  // they cycle the hand for free and occupy a card slot.
+  if (ZERO_COST_CARDS.has(action.cardId)) return false;
 
   switch (action.cardId) {
     // Need own figures present
@@ -137,6 +190,15 @@ export function isPointlessAction(state: GameState, action: Action): boolean {
     case 'tenzen_shimmer':
     case 'tenzen_siphon_power':
       return enemyCultists.length === 0;
+
+    // Decay: removes 1 corruption token (preferring enemies) — pointless if no
+    // opponent has corruption in this region.
+    case 'gormen_decay': {
+      const hasEnemyCorr = state.activePowers.some(
+        p => p !== power && (region.corruptionTokens[p] ?? 0) > 0,
+      );
+      return !hasEnemyCorr;
+    }
 
     // Inevitable Rot kills enemies based on own corruption — needs both
     case 'gormen_inevitable_rot':

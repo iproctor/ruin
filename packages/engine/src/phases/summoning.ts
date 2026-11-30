@@ -365,13 +365,25 @@ function applyOnPlayEffect(
       break;
     }
     case 'gormen_decay': {
-      // Remove one corruption token from any player in this region
+      // Remove one corruption token from this region — target the opponent with
+      // the most corruption here (never self-sabotage Gormen's own corruption
+      // while any rival has tokens here; fall back to own only if no rival does).
       const region = s.regions[regionId]!;
+      let target: Power | null = null;
+      let bestAmt = 0;
       for (const p of s.activePowers) {
-        if (region.corruptionTokens[p] > 0) {
-          s = log.apply(s, { type: 'card_effect', subtype: 'decay', power: p, regionId });
-          break;
+        if (p === power) continue;
+        const amt = region.corruptionTokens[p] ?? 0;
+        if (amt > bestAmt) {
+          bestAmt = amt;
+          target = p;
         }
+      }
+      if (target === null && (region.corruptionTokens[power] ?? 0) > 0) {
+        target = power;
+      }
+      if (target !== null) {
+        s = log.apply(s, { type: 'card_effect', subtype: 'decay', power: target, regionId });
       }
       break;
     }

@@ -1,7 +1,7 @@
 import type { GameState, Action, Power } from '@ruin/engine';
 import {
   applyAction, getLegalActions, enumerateBattleHitStrategies, makeRng,
-  sampleLegalSummoningAction,
+  sampleLegalSummoningAction, CORRUPTION_RUIN_THRESHOLD,
 } from '@ruin/engine';
 import { appendFileSync, statSync } from 'node:fs';
 import { type MctsNode, type QBounds, createNode, ucb1, puct, puctForUntriedAction, childQBounds } from './node.js';
@@ -10,7 +10,7 @@ import { enumerateKillActions } from './hit-allocation.js';
 import {
   policyForState, modelForPowerLoaded, evaluateAllPowersLearned, evaluateAllPowersAndPolicyLearned, hasModel,
 } from '../learn/evaluator.js';
-import { canonicalActionIndex } from '../learn/action-canon.js';
+import { canonicalActionIndex, canonicalActionIndexForDim } from '../learn/action-canon.js';
 
 // ─── Configuration ────────────────────────────────────────────────────────────
 
@@ -38,6 +38,15 @@ export interface MctsOptions {
    * iteration/time budget evenly, then merge root statistics.
    */
   determinizations?: number;
+  /**
+   * Single-Observer Information Set MCTS (SO-IS-MCTS). When true, runs ONE
+   * shared tree for the full `iterations` budget instead of splitting into K
+   * separate trees; each iteration samples a fresh determinization of hidden
+   * hands/decks/dice, descends only through actions legal in that world, and
+   * uses per-child availability counts in PUCT. Same fairness as K-way
+   * determinization with K× deeper search.
+   */
+  sharedTreeDeterminize?: boolean;
   /**
    * Round-end leaf evaluation. When > 0, a leaf reached during the summoning
    * phase is fast-forwarded: every remaining player passes, the engine
@@ -124,9 +133,10 @@ const DEFAULT_EXPLORATION_C = Math.SQRT2;
 // Node-local min-max Q normalization (see MctsOptions.normalizeQMinSpan).
 // Sep 25 2026 paired-seed bench (~100 games/arm, one power switched on,
 // others off): positive for all four powers — xarm +9.6pp win, gormen +5.2 VP
-// (3.3 sigma), tenzen +1.5 VP, lasha +0.8 VP. Raw g/t/l value spreads (~0.08)
-// were smaller than PUCT's exploration term, so search mostly echoed priors.
-const DEFAULT_Q_NORM_MIN_SPAN = 0.05;
+// (3.3 sigma), tenzen +1.5 VP, lasha +0.8 VP. Raw g/t/l value spreads (~0.06-0.08)
+// under relative targets produce sibling Q spans of ~0.01-0.025, which a 0.05
+// floor still crushes by 2-3x; lowering to 0.015 restores full PUCT exploitation.
+const DEFAULT_Q_NORM_MIN_SPAN = 0.015;
 // Determinized search by default. Until Sep 25 2026 search ran on the true
 // state: it saw every opponent's hand, all deck orders and the real future
 // dice (dice are f(rngSeed, actionCount)), so move values for anything
@@ -178,12 +188,14 @@ function makeRootPriorInfoFromRaw(
   forPower?: Power,
   dirichlet?: { alpha: number; weight: number },
 ): RootPriorInfo | null {
-  // 1. Per-slot raw policy mass.
+  // 1. Per-slot raw policy mass. Dispatch canonical indexing by raw.length so
+  // legacy 298-slot models and v2 541-slot models can coexist in the same game.
+  const actionDim = raw.length;
   const slotPriors = new Map<number, number>();
   const slotCount = new Map<number, number>();
   for (const a of rootActions) {
-    const idx = canonicalActionIndex(a, state);
-    if (idx >= 0) {
+    const idx = canonicalActionIndexForDim(a, state, actionDim);
+    if (idx >= 0 && idx < actionDim) {
       slotPriors.set(idx, raw[idx]!);
       slotCount.set(idx, (slotCount.get(idx) ?? 0) + 1);
     }
@@ -199,8 +211,8 @@ function makeRootPriorInfoFromRaw(
   const actionPriors = new Array<number>(N);
   const noisePriors = dirichlet && N > 0 ? new Array<number>(N).fill(0) : null;
   for (let i = 0; i < N; i++) {
-    const idx = canonicalActionIndex(rootActions[i]!, state);
-    if (idx >= 0) {
+    const idx = canonicalActionIndexForDim(rootActions[i]!, state, actionDim);
+    if (idx >= 0 && idx < actionDim) {
       actionPriors[i] = (slotPriors.get(idx)! / totalForLegal) / slotCount.get(idx)!;
     } else {
       actionPriors[i] = 1 / N; // canonical-action lookup failed, uniform fallback
@@ -449,6 +461,18 @@ function runMctsCore(
     modelForPowerLoaded(forPower) ? -1 : rolloutDepthForRound(state.round)
   );
   const t0 = Date.now();
+  if (options?.sharedTreeDeterminize) {
+    const forcedRootVisits = makeForcedRootVisits(rootPriorInfo?.noisePriors ?? null, maxIterations, options);
+    const root = createNode(state, null, null, null, forPower, [...legalRoot]);
+    root.childPriors = priors;
+    const r = searchSharedIsMcts(root, state, forPower, legalRoot, maxIterations, t0 + maxTimeMs, explorationC, usePuct, forcedRootVisits, rolloutDepth, options);
+    return {
+      forced: false, root, legalRoot, priors, cleanPriors, forcedRootVisits, usePuct,
+      iteration: r.iteration, elapsed: Date.now() - t0,
+      hitTimeCap: r.iteration < maxIterations, hitIterCap: r.iteration >= maxIterations,
+      sumLeafDepth: r.sumLeafDepth, leafCount: r.leafCount, maxDepth: r.maxDepth, rootTrace: r.rootTrace,
+    };
+  }
   const K = Math.max(0, Math.floor(options?.determinizations ?? DEFAULT_DETERMINIZATIONS));
   if (K === 0) {
     const forcedRootVisits = makeForcedRootVisits(rootPriorInfo?.noisePriors ?? null, maxIterations, options);
@@ -532,12 +556,13 @@ function searchTree(
     const blend = options?.roundEndBlend ?? DEFAULT_ROUND_END_BLEND;
     if (blend > 0 && expanded.leafScores !== null && !expanded.roundEndApplied) {
       expanded.roundEndApplied = true;
-      if (expanded.state.phase === 'summoning') {
+      const effBlend = effectiveRoundEndBlend(expanded.state, blend);
+      if (effBlend > 0) {
         const resolved = fastForwardRound(expanded.state, options?.roundEndPolicyActions ?? DEFAULT_ROUND_END_POLICY_ACTIONS);
         if (resolved !== null) {
           const after = isTerminal(resolved) ? terminalScores(resolved) : evaluateAllPowers(resolved);
           for (const p of ALL_POWERS) {
-            expanded.leafScores[p] = (1 - blend) * expanded.leafScores[p] + blend * after[p];
+            expanded.leafScores[p] = (1 - effBlend) * expanded.leafScores[p] + effBlend * after[p];
           }
         }
       }
@@ -562,6 +587,268 @@ function searchTree(
     backpropagate(expanded, score);
     iteration += 1;
   }
+  return { iteration, sumLeafDepth, leafCount, maxDepth, rootTrace };
+}
+
+function isMctsActionKey(a: Action): string {
+  if (a.kind === 'summoning_pass') return 'P';
+  if (a.kind === 'summoning_summon_figure') return `S:${a.followerId}:${a.toRegion}`;
+  if (a.kind === 'summoning_play_card') return `C:${a.cardId}:${a.toRegion}`;
+  return JSON.stringify(a);
+}
+
+/**
+ * Single-Observer IS-MCTS: one shared tree for the full iteration budget.
+ * Each simulation samples a fresh determinization of hidden info + dice,
+ * descends through actions legal in that determinization using availability-
+ * weighted PUCT, expands one untried legal action, evaluates the leaf (with
+ * roundEndBlend under that determinization's dice), and backpropagates.
+ */
+function searchSharedIsMcts(
+  root: MctsNode,
+  rootState: GameState,
+  forPower: Power,
+  legalRoot: Action[],
+  maxIterations: number,
+  deadline: number,
+  explorationC: number,
+  usePuct: boolean,
+  forcedRootVisits: ((a: Action) => number) | null,
+  rolloutDepth: number,
+  options?: MctsOptions,
+): TreeSearchResult {
+  const rng = Math.random;
+  const xarmSup = options?.xarmSuppression ?? 0;
+  const normMinSpan = options?.normalizeQMinSpan ?? DEFAULT_Q_NORM_MIN_SPAN;
+  const blend = options?.roundEndBlend ?? DEFAULT_ROUND_END_BLEND;
+  const repActions = options?.roundEndPolicyActions ?? DEFAULT_ROUND_END_POLICY_ACTIONS;
+
+  const childrenByKey = new WeakMap<MctsNode, Map<string, MctsNode>>();
+  const availCount = new WeakMap<MctsNode, number>();
+  const cachedRawPolicy = new WeakMap<MctsNode, Float32Array | null>();
+  childrenByKey.set(root, new Map());
+
+  const rootByKey = new Map<string, Action>();
+  for (const a of legalRoot) rootByKey.set(isMctsActionKey(a), a);
+
+  let iteration = 0;
+  let sumLeafDepth = 0;
+  let leafCount = 0;
+  let maxDepth = 0;
+  const rootTrace: Array<{ iteration: number; action: Action; leafDepth: number; score: number; path: Action[] }> = [];
+
+  while (iteration < maxIterations && Date.now() < deadline) {
+    let curState = determinizeForViewer(rootState, forPower, rng);
+    let curNode = root;
+    let depth = 0;
+    let expandedNode: MctsNode | null = null;
+    let leafScores: Record<Power, number> | null = null;
+
+    while (!isTerminal(curState)) {
+      if (curState.pendingAction === null) break;
+      const legal = curNode === root ? legalRoot : getChildUntriedActions(curState);
+      if (legal.length === 0) break;
+
+      let childMap = childrenByKey.get(curNode);
+      if (!childMap) {
+        childMap = new Map();
+        childrenByKey.set(curNode, childMap);
+      }
+
+      // Compute normalized priors over legal actions in THIS determinization.
+      let priorFn: ((a: Action) => number) | null = null;
+      if (curNode === root) {
+        priorFn = root.childPriors;
+      } else if (usePuct) {
+        let rawPol = cachedRawPolicy.get(curNode);
+        if (rawPol === undefined) {
+          rawPol = policyForState(curState, curState.pendingAction.waitingFor);
+          cachedRawPolicy.set(curNode, rawPol);
+        }
+        if (rawPol !== null) {
+          priorFn = makeRootPriorInfoFromRaw(rawPol, curState, legal, curState.pendingAction.waitingFor)?.priors ?? null;
+        }
+      }
+
+      // Forced root playouts (same as standard search, but always descends).
+      if (curNode === root && forcedRootVisits) {
+        let forcedChild: MctsNode | null = null;
+        let forcedUntried: Action | null = null;
+        let bestDef = 0;
+        let bestQuota = 0;
+        for (const a of legal) {
+          const q = forcedRootVisits(a);
+          if (q <= 0) continue;
+          const existing = childMap.get(isMctsActionKey(a));
+          const def = existing ? q - existing.visits : q;
+          if (def > bestDef || (def === bestDef && q > bestQuota)) {
+            bestDef = def; bestQuota = q;
+            forcedChild = existing ?? null;
+            forcedUntried = existing ? null : a;
+          }
+        }
+        if (bestDef > 0) {
+          if (forcedUntried !== null) {
+            try {
+              const nextState = applyAction(curState, forcedUntried).state;
+              const childPrior = priorFn ? priorFn(forcedUntried) : 1 / legal.length;
+              const child = createNode(nextState, forcedUntried, forcedUntried.power, curNode, forPower, [], childPrior);
+              curNode.children.push(child);
+              childMap.set(isMctsActionKey(forcedUntried), child);
+              availCount.set(child, 1);
+              curState = nextState;
+              expandedNode = child;
+              depth += 1;
+            } catch {
+              expandedNode = curNode;
+            }
+            break;
+          } else if (forcedChild !== null && forcedChild.action !== null) {
+            try {
+              curState = applyAction(curState, forcedChild.action).state;
+              availCount.set(forcedChild, (availCount.get(forcedChild) ?? 0) + 1);
+              curNode = forcedChild;
+              depth += 1;
+              continue;
+            } catch {
+              expandedNode = curNode;
+              break;
+            }
+          }
+        }
+      }
+
+      // Partition legal actions into available children vs untried actions.
+      const availPairs: Array<{ child: MctsNode; action: Action }> = [];
+      const untried: Action[] = [];
+      for (const a of legal) {
+        const existing = childMap.get(isMctsActionKey(a));
+        if (existing) {
+          availCount.set(existing, (availCount.get(existing) ?? 0) + 1);
+          availPairs.push({ child: existing, action: a });
+        } else {
+          untried.push(a);
+        }
+      }
+
+      // Min-max Q bounds across available visited children.
+      let bounds: QBounds = null;
+      if (usePuct && normMinSpan > 0 && availPairs.length >= 2) {
+        let lo = Infinity, hi = -Infinity, nv = 0;
+        for (const { child } of availPairs) {
+          if (child.visits === 0) continue;
+          const acting = (child.action?.power ?? child.forPower) as Power;
+          const own = child.totalScores[acting] / child.visits;
+          const q = (xarmSup > 0 && acting !== 'xarm') ? own - xarmSup * (child.totalScores.xarm / child.visits) : own;
+          if (q < lo) lo = q;
+          if (q > hi) hi = q;
+          nv++;
+        }
+        if (nv >= 2) {
+          const span = Math.max(hi - lo, normMinSpan);
+          bounds = { lo: lo - (span - (hi - lo)) / 2, span };
+        }
+      }
+
+      const fallbackPrior = 1 / legal.length;
+      let bestChildPair: { child: MctsNode; action: Action } | null = null;
+      let bestChildScore = -Infinity;
+      for (const pair of availPairs) {
+        const child = pair.child;
+        const p = priorFn ? priorFn(pair.action) : fallbackPrior;
+        const av = Math.max(1, availCount.get(child) ?? curNode.visits);
+        let s: number;
+        if (usePuct) {
+          const acting = (child.action?.power ?? child.forPower) as Power;
+          const rawQ = child.visits > 0
+            ? ((xarmSup > 0 && acting !== 'xarm')
+              ? (child.totalScores[acting] - xarmSup * child.totalScores.xarm) / child.visits
+              : child.totalScores[acting] / child.visits)
+            : 0.5;
+          const expQ = bounds === null ? rawQ : Math.min(1, Math.max(0, (rawQ - bounds.lo) / bounds.span));
+          s = expQ + explorationC * p * Math.sqrt(av) / (1 + child.visits);
+        } else {
+          s = ucb1(child, explorationC, xarmSup);
+        }
+        if (s > bestChildScore) { bestChildScore = s; bestChildPair = pair; }
+      }
+
+      let bestUntried: Action | null = null;
+      let bestUntriedScore = -Infinity;
+      for (const a of untried) {
+        const p = priorFn ? priorFn(a) : fallbackPrior;
+        const s = usePuct
+          ? puctForUntriedAction(curNode, a, p, explorationC, xarmSup, bounds)
+          : Infinity;
+        if (s > bestUntriedScore) { bestUntriedScore = s; bestUntried = a; }
+      }
+
+      if (bestUntried !== null && bestUntriedScore >= bestChildScore) {
+        try {
+          const nextState = applyAction(curState, bestUntried).state;
+          const childPrior = priorFn ? priorFn(bestUntried) : fallbackPrior;
+          const canonicalAction = curNode === root ? (rootByKey.get(isMctsActionKey(bestUntried)) ?? bestUntried) : bestUntried;
+          const child = createNode(nextState, canonicalAction, canonicalAction.power, curNode, forPower, [], childPrior);
+          curNode.children.push(child);
+          childMap.set(isMctsActionKey(bestUntried), child);
+          availCount.set(child, 1);
+          curState = nextState;
+          expandedNode = child;
+          depth += 1;
+        } catch {
+          expandedNode = curNode;
+        }
+        break;
+      }
+
+      if (bestChildPair === null) break;
+      try {
+        curState = applyAction(curState, bestChildPair.action).state;
+        curNode = bestChildPair.child;
+        depth += 1;
+      } catch {
+        expandedNode = curNode;
+        break;
+      }
+    }
+
+    const leafNode = expandedNode ?? curNode;
+    if (isTerminal(curState)) {
+      leafScores = terminalScores(curState);
+    } else if (rolloutDepth < 0) {
+      const policyPower = curState.pendingAction?.waitingFor;
+      if (policyPower !== undefined && cachedRawPolicy.get(leafNode) === undefined) {
+        const ev = evaluateAllPowersAndPolicyLearned(curState, policyPower);
+        leafScores = ev.values;
+        cachedRawPolicy.set(leafNode, ev.policy);
+      } else {
+        leafScores = evaluateAllPowers(curState);
+      }
+      const effBlend = effectiveRoundEndBlend(curState, blend);
+      if (effBlend > 0) {
+        const resolved = fastForwardRound(curState, repActions);
+        if (resolved !== null) {
+          const after = isTerminal(resolved) ? terminalScores(resolved) : evaluateAllPowers(resolved);
+          for (const p of ALL_POWERS) {
+            leafScores[p] = (1 - effBlend) * leafScores[p] + effBlend * after[p];
+          }
+        }
+      }
+    } else {
+      leafScores = rollout(curState, forPower, curState.rngSeed + iteration, rolloutDepth, options?.rolloutPolicy ?? 'off');
+    }
+
+    const score = shapeScoresWithRuinPressure(curState, leafScores, options);
+    backpropagate(leafNode, score);
+    sumLeafDepth += depth;
+    leafCount += 1;
+    if (depth > maxDepth) maxDepth = depth;
+    iteration += 1;
+  }
+
+  // Keep root.untriedActions accurate for callers inspecting unexpanded root moves.
+  const rootMap = childrenByKey.get(root)!;
+  root.untriedActions = legalRoot.filter(a => !rootMap.has(isMctsActionKey(a)));
   return { iteration, sumLeafDepth, leafCount, maxDepth, rootTrace };
 }
 
@@ -972,7 +1259,10 @@ function select(
     if (current.parent === null && useAzStyle && forcedRootVisits) {
       const forced = pickForcedRootChild(current, forcedRootVisits);
       if (forced === 'expand-root') return current;
-      if (forced !== null) return forced;
+      if (forced !== null) {
+        current = forced;
+        continue;
+      }
     }
 
     if (!useAzStyle) {
@@ -1223,14 +1513,15 @@ function computeRuinPressure(state: GameState): Record<Power, number> {
 
   for (const region of Object.values(state.regions)) {
     if (!region || region.ruinationCardIndex !== null) continue;
-    const resistance = Math.max(1, region.resistance || 1);
+    const ruinThreshold = CORRUPTION_RUIN_THRESHOLD;
     const tokens = region.corruptionTokens;
     const total = ALL_POWERS.reduce((sum, p) => sum + Math.max(0, tokens[p] ?? 0), 0);
     if (total <= 0) continue;
 
-    // Starts nudging once a region is a real project, then ramps smoothly
-    // before the existing "near ruin" signals become obvious.
-    const fill = total / resistance;
+    // Starts nudging once a region is a real ruination project (3+ of 12),
+    // ramping smoothly up to the true CORRUPTION_RUIN_THRESHOLD (12).
+    const chaosStones = region.tokens.filter(t => t === 'chaos_stone').length;
+    const fill = (total + chaosStones) / ruinThreshold;
     const ramp = Math.min(Math.max((fill - 0.25) / 0.75, 0), 1);
     if (ramp <= 0) continue;
     const curve = ramp * ramp * (3 - 2 * ramp);
@@ -1241,7 +1532,7 @@ function computeRuinPressure(state: GameState): Record<Power, number> {
       const own = Math.max(0, tokens[p] ?? 0);
       if (own <= 0) continue;
       const share = own / total;
-      const concentration = Math.min(own / resistance, 1);
+      const concentration = Math.min(own / ruinThreshold, 1);
       pressure[p] += valueWeight * curve * (0.6 * share + 0.4 * concentration);
     }
   }
@@ -1265,8 +1556,8 @@ function greedyPolicyAction(state: GameState, waitingFor: Power): Action | undef
   let best: Action | undefined;
   let bestP = -1;
   for (const a of legal) {
-    const idx = canonicalActionIndex(a, state);
-    const p = idx >= 0 ? raw[idx]! : 0;
+    const idx = canonicalActionIndexForDim(a, state, raw.length);
+    const p = idx >= 0 && idx < raw.length ? raw[idx]! : 0;
     if (p > bestP) { bestP = p; best = a; }
   }
   return best;
@@ -1280,8 +1571,8 @@ function samplePolicyAction(state: GameState, waitingFor: Power, rng: () => numb
   const probs: number[] = new Array(legal.length);
   let total = 0;
   for (let i = 0; i < legal.length; i++) {
-    const idx = canonicalActionIndex(legal[i]!, state);
-    const p = idx >= 0 ? raw[idx]! : 0;
+    const idx = canonicalActionIndexForDim(legal[i]!, state, raw.length);
+    const p = idx >= 0 && idx < raw.length ? raw[idx]! : 0;
     probs[i] = p;
     total += p;
   }
@@ -1350,6 +1641,34 @@ function rollout(
   }
 
   return evaluateAllPowers(current);
+}
+
+/**
+ * Compute effective round-end leaf blend weight for `state`.
+ *
+ * - Skips fast-forward on unresolved mid-card choices (`card_on_play_choice`,
+ *   `tenzen_apprentice_choice`) where `fastForwardRound` would otherwise pick
+ *   `getLegalActions()[0]` (e.g. teleporting follower[0] -> norrsund).
+ * - Scales blend smoothly by remaining unpassed PP so early-round turns
+ *   (any power >= 5 PP, or total unpassed PP >= 16) don't pass out unspent PP
+ *   and penalize Siphon Power / setup cards / multi-step combos, while
+ *   late-round turns keep full round-end battle/corruption/ruination lookahead.
+ */
+function effectiveRoundEndBlend(state: GameState, baseBlend: number): number {
+  if (baseBlend <= 0 || state.phase !== 'summoning') return 0;
+  const kind = state.pendingAction?.actionKind;
+  if (kind === 'card_on_play_choice' || kind === 'tenzen_apprentice_choice') return 0;
+  let totalRemainingPP = 0;
+  let maxRemainingPP = 0;
+  for (const p of state.activePowers) {
+    const ps = state.powers[p];
+    if (!ps || ps.passedSummoning) continue;
+    totalRemainingPP += ps.powerPoints;
+    if (ps.powerPoints > maxRemainingPP) maxRemainingPP = ps.powerPoints;
+  }
+  const totalFactor = Math.max(0, Math.min(1, 1 - totalRemainingPP / 16));
+  const maxFactor = Math.max(0, Math.min(1, 1 - maxRemainingPP / 5));
+  return baseBlend * Math.min(totalFactor, maxFactor);
 }
 
 /**

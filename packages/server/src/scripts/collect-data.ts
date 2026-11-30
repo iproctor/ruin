@@ -11,11 +11,11 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import {
   createInitialState, applyAction, autoAdvance, GameLog,
-  getLegalActions, THREAT_DIALS,
+  getLegalActions, THREAT_DIALS, CORRUPTION_RUIN_THRESHOLD,
   type GameState, type Action, type Power,
 } from '@ruin/engine';
 import {
-  runMcts, runMctsWithStats, greedyAction, extractFeatures, POWERS, powerIndex,
+  runMcts, runMctsWithStats, greedyAction, extractFeatures, handCardIndices, POWERS, powerIndex,
   canonicalActionIndex, ACTION_DIM, loadModelForPower, type ModelJson,
 } from '@ruin/ai';
 import { loadLearnedModelIfPresent } from './load-model.js';
@@ -143,8 +143,19 @@ if (progressTargetMode !== 'absolute') {
 }
 const xarmClockPenalty = parseFloat(process.env.XARM_CLOCK_PENALTY ?? '0.25');
 const nonXarmFieldPenalty = parseFloat(process.env.NON_XARM_FIELD_PENALTY ?? '0.125');
+// Per-power zero-sum balanced target for tenzen & lasha (field=0.25 + xarm=0.25 = 0.50,
+// wb=0.35). Under field=0.125/wb=0.20, tenzen's target had r(lashaDial)=-0.002 and let
+// Ref lasha hit 50% wins in H2H; offline relabel + paired H2H verified +1.96 VP/+0.27 dial
+// on tenzen (cutting lasha 50%->37.5%) and +4.2pp/+0.58 dial on lasha, while gormen did
+// better keeping its stronger relative xarm focus (field=0.125, wb=0.20).
+const tenzenLashaFieldPenalty = parseFloat(process.env.TENZEN_LASHA_FIELD_PENALTY ?? '0.25');
+const tenzenLashaWinnerBonus = parseFloat(process.env.TENZEN_LASHA_WINNER_BONUS ?? '0.35');
+// Stretch deviation around 0.5 in relative progress mode so non-xarm targets
+// span [0, 1] with sd ~0.20 instead of compressing into [0.30, 0.65] (sd ~0.10),
+// giving both PUCT and the value-head BCE gradient proper dynamic range.
+const relativeTargetGain = parseFloat(process.env.RELATIVE_TARGET_GAIN ?? '2.0');
 if (progressTargetMode === 'relative' && xarmClockPenalty > 0) {
-  console.log(`[target] xarm clock penalty = ${xarmClockPenalty}; non-xarm field penalty = ${nonXarmFieldPenalty}`);
+  console.log(`[target] xarm clock penalty = ${xarmClockPenalty}; field penalty = ${nonXarmFieldPenalty} (tenzen/lasha=${tenzenLashaFieldPenalty}); relative gain = ${relativeTargetGain}`);
 }
 
 // Per-power xarm target override. 'inherit' (default) uses the shared target
@@ -205,6 +216,7 @@ const out = fs.openSync(outPath, 'a');
 interface Sample {
   x: number[];                     // feature vector
   p: number;                       // acting power index (0-3) — routes policy targets
+  hands: number[][];               // per-power sorted chaos-card indices (for viewpoint alignment)
   visits?: Record<string, number>; // sparse visit counts per canonical action slot
   q?: number[];                    // root search value per power (POWERS order)
   meta: SampleMeta;
@@ -296,13 +308,18 @@ function computeRelativeProgressTarget(state: GameState): number[] {
       otherCount++;
     }
     const otherAvg = otherSum / Math.max(1, otherCount);
+    const power = POWERS[i]!;
+    const baseFieldPenalty = (power === 'tenzen' || power === 'lasha')
+      ? tenzenLashaFieldPenalty
+      : nonXarmFieldPenalty;
     const fieldPenalty = i !== xarmIdx && xarmClockPenalty > 0
-      ? nonXarmFieldPenalty
+      ? baseFieldPenalty
       : 0.5;
-    let value = 0.5 + 0.5 * progress[i]! - fieldPenalty * otherAvg;
+    let delta = 0.5 * progress[i]! - fieldPenalty * otherAvg;
     if (i !== xarmIdx && xarmClockPenalty > 0) {
-      value -= xarmClockPenalty * xarmPressure;
+      delta -= xarmClockPenalty * xarmPressure;
     }
+    const value = 0.5 + relativeTargetGain * delta;
     target[i] = Math.min(Math.max(value, 0), 1);
   }
   return target;
@@ -350,15 +367,16 @@ function computeBlendedTarget(state: GameState, rankWeight: number): number[] {
   const winnerSet = state.winners !== null && state.winners.length > 0
     ? new Set<Power>(state.winners)
     : null;
-  const winnerWeight = winnerSet !== null
-    ? Math.min(Math.max(winnerBonusWeight, 0), 1)
-    : 0;
   for (let i = 0; i < progress.length; i++) {
+    const power = POWERS[i]!;
     const base = rankWeight > 0 && rank !== null
       ? rankWeight * rank[i]! + (1 - rankWeight) * progress[i]!
       : progress[i]!;
-    const winnerBonus = winnerSet?.has(POWERS[i]!) ? 1 : 0;
-    out[i] = (1 - winnerWeight) * base + winnerWeight * winnerBonus;
+    const winnerBonus = winnerSet?.has(power) ? 1 : 0;
+    const wWeight = winnerSet !== null
+      ? Math.min(Math.max((power === 'tenzen' || power === 'lasha') ? tenzenLashaWinnerBonus : winnerBonusWeight, 0), 1)
+      : 0;
+    out[i] = (1 - wWeight) * base + wWeight * winnerBonus;
   }
   // Per-power xarm override: replace xarm's slot with pure rank value.
   if (xarmTargetMode === 'rank' && rank !== null) {
@@ -396,6 +414,12 @@ function regionCorruptionTotal(state: GameState, regionId: keyof GameState['regi
   return c.xarm + c.gormen + c.tenzen + c.lasha;
 }
 
+function regionRuinProgress(state: GameState, regionId: keyof GameState['regions']): number {
+  const region = state.regions[regionId];
+  const stones = region.tokens.filter(t => t === 'chaos_stone').length;
+  return regionCorruptionTotal(state, regionId) + stones;
+}
+
 function tacticalImportance(state: GameState, power: Power): number {
   let score = 0;
 
@@ -406,12 +430,12 @@ function tacticalImportance(state: GameState, power: Power): number {
   // passing; those are high-leverage in summoning.
   if (state.powers[power].powerPoints <= 2) score += 0.2;
 
-  // Near-ruin regions create sharp tactical incentives around domination,
-  // corruption placement, and card disruption.
+  // Near-ruin regions (within 3 of CORRUPTION_RUIN_THRESHOLD = 12) create
+  // sharp tactical incentives around domination, corruption, and disruption.
   for (const regionId of Object.keys(state.regions) as Array<keyof GameState['regions']>) {
     const region = state.regions[regionId];
     if (region.ruinationCardIndex !== null) continue;
-    if (regionCorruptionTotal(state, regionId) >= region.resistance - 2) {
+    if (regionRuinProgress(state, regionId) >= CORRUPTION_RUIN_THRESHOLD - 3) {
       score += 0.35;
       break;
     }
@@ -445,8 +469,8 @@ function nearRuinRegionCount(state: GameState): number {
   for (const regionId of Object.keys(state.regions) as Array<keyof GameState['regions']>) {
     const region = state.regions[regionId];
     if (region.ruinationCardIndex !== null) continue;
-    const corruption = regionCorruptionTotal(state, regionId);
-    if (corruption > 0 && corruption >= region.resistance - 2) n++;
+    const progress = regionRuinProgress(state, regionId);
+    if (progress >= CORRUPTION_RUIN_THRESHOLD - 3) n++;
   }
   return n;
 }
@@ -687,6 +711,7 @@ function runGame(seed: number): GameResult {
       const sample: Sample = {
         x: Array.from(extractFeatures(state, pending.waitingFor)),
         p: powerIndex(pending.waitingFor),
+        hands: ALL_POWERS.map(pw => handCardIndices(state, pw)),
         meta: {
           version: 1,
           seed,
@@ -763,9 +788,11 @@ for (let i = 0; i < gameCount; i++) {
       x: number[];
       t: number[];
       p: number;
+      hands: number[][];
       visits?: Record<string, number>;
       q?: number[];
       meta: SampleMeta & {
+        actionDim: number;
         targetVersion: string;
         complete: boolean;
         stopReason: string;
@@ -780,9 +807,11 @@ for (let i = 0; i < gameCount; i++) {
       x: s.x,
       t: target,
       p: s.p,
+      hands: s.hands,
       meta: {
         ...s.meta,
-        targetVersion: `rank_progress_blend_v1:${progressTargetMode}:xarm_clock=${xarmClockPenalty}:field=${nonXarmFieldPenalty}:winner_bonus=${winnerBonusWeight}`,
+        actionDim: ACTION_DIM,
+        targetVersion: `rank_progress_blend_v1:${progressTargetMode}:xarm_clock=${xarmClockPenalty}:field=${nonXarmFieldPenalty}:tl_field=${tenzenLashaFieldPenalty}:winner_bonus=${winnerBonusWeight}:tl_wb=${tenzenLashaWinnerBonus}:gain=${relativeTargetGain}`,
         complete,
         stopReason,
         finalRounds: rounds,
