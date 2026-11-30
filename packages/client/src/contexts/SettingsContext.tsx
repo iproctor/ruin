@@ -6,7 +6,6 @@ export type Graphics = 'high' | 'low';
 
 export interface Settings {
   sound: boolean;
-  music: boolean;
   volume: number;          // 0..1
   animSpeed: AnimSpeed;
   cinematics: boolean;     // full-screen battle / spell / ruination scenes
@@ -19,7 +18,6 @@ export const SPEED_FACTOR: Record<AnimSpeed, number> = { slow: 1.5, normal: 1, f
 
 const DEFAULTS: Settings = {
   sound: true,
-  music: true,
   volume: 0.7,
   animSpeed: 'normal',
   cinematics: true,

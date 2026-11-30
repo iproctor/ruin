@@ -1,18 +1,8 @@
 import type { Phase, Power } from '@ruin/engine';
 
-export interface MusicTrack {
-  url: string;
-  /** Seconds into the decoded buffer where the seamless loop begins/ends. */
-  loopStart: number;
-  loopEnd: number;
-}
-
-/** Background music level relative to the master volume. */
-const MUSIC_GAIN = 0.55;
-
 /**
- * Sound engine: every effect is synthesized with WebAudio; the only asset is
- * the looping background track. One instance per game page (see SoundContext).
+ * Sound engine: every effect is synthesized with WebAudio, no audio assets.
+ * One instance per game page (see SoundContext).
  *
  * Signal chain:  voices → dry bus ─┐
  *                        → reverb ─┴→ master gain → compressor → out
@@ -23,18 +13,8 @@ export class SoundEngine {
   private dry!: GainNode;
   private wet!: GainNode;
   private noise!: AudioBuffer;
-  private musicBus!: GainNode;
-  private music: MusicTrack | null;
-  private musicBuffer: Promise<AudioBuffer> | null = null;
-  private musicSource: AudioBufferSourceNode | null = null;
-  private musicWanted = false;
-
-  constructor(music: MusicTrack | null = null) {
-    this.music = music;
-  }
 
   enabled = true;
-  musicEnabled = true;
   volume = 0.7;
 
   /** Lazily create the context; browsers only allow it after a user gesture. */
@@ -67,10 +47,6 @@ export class SoundEngine {
     this.wet.connect(reverb);
     reverb.connect(this.master);
 
-    this.musicBus = ctx.createGain();
-    this.musicBus.gain.value = 0;
-    this.musicBus.connect(this.master);
-
     const len = ctx.sampleRate * 2;
     this.noise = ctx.createBuffer(1, len, ctx.sampleRate);
     const d = this.noise.getChannelData(0);
@@ -80,8 +56,7 @@ export class SoundEngine {
 
   /** Call from a user-gesture handler so later sounds are allowed to play. */
   unlock() {
-    const ctx = this.ensure();
-    if (ctx && this.musicEnabled && this.enabled) this.startMusic();
+    this.ensure();
   }
 
   setVolume(v: number) {
@@ -91,18 +66,9 @@ export class SoundEngine {
 
   setEnabled(on: boolean) {
     this.enabled = on;
-    if (!on) this.stopMusic();
-    else if (this.musicEnabled && this.ctx) this.startMusic();
-  }
-
-  setMusic(on: boolean) {
-    this.musicEnabled = on;
-    if (on && this.enabled && this.ctx) this.startMusic();
-    else this.stopMusic();
   }
 
   dispose() {
-    this.stopMusic();
     void this.ctx?.close();
     this.ctx = null;
   }
@@ -567,56 +533,5 @@ export class SoundEngine {
       this.bell(t, 130.8, 0.2, 5);
       this.drums(t, 3, 0.4);
     });
-  }
-
-  // ── Background music ──────────────────────────────────────────────────────
-
-  /** Fetch + decode the track once; later calls reuse the same promise. */
-  private loadMusic(ctx: AudioContext): Promise<AudioBuffer> | null {
-    if (!this.music) return null;
-    if (!this.musicBuffer) {
-      const url = this.music.url;
-      this.musicBuffer = fetch(url)
-        .then((r) => r.arrayBuffer())
-        .then((data) => ctx.decodeAudioData(data));
-      this.musicBuffer.catch(() => { this.musicBuffer = null; });
-    }
-    return this.musicBuffer;
-  }
-
-  private startMusic() {
-    const ctx = this.ctx;
-    this.musicWanted = true;
-    if (!ctx || this.musicSource || !this.music) return;
-    const loading = this.loadMusic(ctx);
-    if (!loading) return;
-    const track = this.music;
-    loading.then((buffer) => {
-      // Settings may have changed while decoding.
-      if (!this.musicWanted || this.musicSource || this.ctx !== ctx) return;
-      const src = ctx.createBufferSource();
-      src.buffer = buffer;
-      src.loop = true;
-      src.loopStart = track.loopStart;
-      src.loopEnd = Math.min(track.loopEnd, buffer.duration);
-      src.connect(this.musicBus);
-      src.start();
-      this.musicSource = src;
-      this.musicBus.gain.cancelScheduledValues(ctx.currentTime);
-      this.musicBus.gain.setTargetAtTime(MUSIC_GAIN, ctx.currentTime, 1.5);
-    }).catch(() => { /* no music on decode/network failure */ });
-  }
-
-  private stopMusic() {
-    this.musicWanted = false;
-    const ctx = this.ctx;
-    const src = this.musicSource;
-    this.musicSource = null;
-    if (!ctx || !src) return;
-    this.musicBus.gain.setTargetAtTime(0, ctx.currentTime, 0.4);
-    setTimeout(() => {
-      try { src.stop(); } catch { /* already stopped */ }
-      src.disconnect();
-    }, 2000);
   }
 }

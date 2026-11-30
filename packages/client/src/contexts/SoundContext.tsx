@@ -1,21 +1,19 @@
 import { createContext, useContext, useEffect, useRef, type ReactNode } from 'react';
 import { SoundEngine } from '../lib/sfx.js';
-import { MUSIC_TRACK } from '../lib/music.js';
 import { useSettings } from './SettingsContext.js';
 
 const SoundContext = createContext<SoundEngine | null>(null);
 
 export function SoundProvider({ children }: { children: ReactNode }) {
   const engineRef = useRef<SoundEngine | null>(null);
-  if (!engineRef.current) engineRef.current = new SoundEngine(MUSIC_TRACK);
+  if (!engineRef.current) engineRef.current = new SoundEngine();
   const engine = engineRef.current;
   const { settings } = useSettings();
 
   useEffect(() => {
     engine.setVolume(settings.volume);
     engine.setEnabled(settings.sound);
-    engine.setMusic(settings.music);
-  }, [engine, settings.volume, settings.sound, settings.music]);
+  }, [engine, settings.volume, settings.sound]);
 
   // Audio can only start after a user gesture.
   useEffect(() => {

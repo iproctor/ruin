@@ -63,7 +63,6 @@ describe('SoundEngine', () => {
 
   it('plays every effect without throwing', () => {
     const s = new SoundEngine();
-    s.musicEnabled = false;
     s.unlock();
     const powers: Power[] = ['xarm', 'gormen', 'tenzen', 'lasha'];
     const phases: Phase[] = ['world', 'draw', 'summoning', 'battle', 'corruption', 'end'];

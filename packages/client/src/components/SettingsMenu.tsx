@@ -87,7 +87,6 @@ export default function SettingsMenu() {
           <Choice<AnimSpeed> label="Pace" value={settings.animSpeed} options={[['slow', 'Slow'], ['normal', 'Normal'], ['fast', 'Fast']]} onChange={(v) => update({ animSpeed: v })} />
           <div className="gset-title" style={{ marginTop: 10 }}>Sound</div>
           <Toggle label="Effects" on={settings.sound} onChange={(v) => update({ sound: v })} />
-          <Toggle label="Ambience" on={settings.music} onChange={(v) => update({ music: v })} />
           <label className="gset-row">
             <span>Volume</span>
             <input
