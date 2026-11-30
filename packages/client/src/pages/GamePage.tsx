@@ -11,19 +11,30 @@ import {
 } from '@dnd-kit/core';
 import type { Power, Action, RegionId, FollowerClass, GameState, GameEvent } from '@ruin/engine';
 import type { DragItem } from '../types/drag.js';
-import { applyAction, applyActionForPreview, getLegalActions, CARD_BY_ID, CHAOS_CARDS, REGIONS } from '@ruin/engine';
+import { applyAction, applyActionForPreview, getLegalActions, CARD_BY_ID, CHAOS_CARDS, REGIONS, FOLLOWERS, UPGRADES } from '@ruin/engine';
 import { useAuth } from '../contexts/AuthContext.js';
 import { GameProvider, useGame } from '../contexts/GameContext.js';
 import { useGameStream } from '../hooks/useGameStream.js';
 import { useEventAnimation } from '../hooks/useEventAnimation.js';
 import { getGame, submitAction, submitActions, sendChat, leaveGame } from '../api/client.js';
-import Board from '../components/Board.js';
+import GameBoard from '../components/GameBoard.js';
+import GameCard from '../components/cards/GameCard.js';
+import { followerArt } from '../lib/art.js';
 import StatusBar from '../components/StatusBar.js';
 import Tableau from '../components/Tableau.js';
 import LogPanel from '../components/LogPanel.js';
 import ActionPanel, { CardOnPlayChoicePanel } from '../components/ActionPanel.js';
 import { POWER_COLORS, POWER_LABELS } from '../lib/display.js';
-import { INK, SOOT, PARCHMENT, BORDER, BORDER_HI, PAPER, PAPER_DIM, PAPER_FADE, BRASS, BRASS_DIM, CARD_FACE, CARD_INK, RUINED, ERROR } from '../lib/gameColors.js';
+import { eventDuration } from '../lib/timing.js';
+import { useSettings, SPEED_FACTOR } from '../contexts/SettingsContext.js';
+import { SoundProvider } from '../contexts/SoundContext.js';
+import { FxProvider } from '../components/fx/FxProvider.js';
+import CinematicLayer from '../components/cinematics/CinematicLayer.js';
+import SafeBoundary from '../components/SafeBoundary.js';
+import LoadingScreen from '../components/LoadingScreen.js';
+import ControlsHint from '../components/ControlsHint.js';
+import { allArtUrls } from '../lib/art.js';
+import { INK, SOOT, PARCHMENT, BORDER, BORDER_HI, PAPER, PAPER_FADE, ERROR } from '../lib/gameColors.js';
 import './GamePage.css';
 
 // ── Drag data types ────────────────────────────────────────────────────────────
@@ -71,36 +82,21 @@ function useClampedPopupPosition(anchorX: number | null, anchorY: number | null)
 function DragGhost({ item }: { item: DragItem }) {
   const color = POWER_COLORS[item.power];
   if (item.kind === 'hand_card') {
-    const def = CARD_BY_ID[item.cardId];
     return (
-      <div style={{
-        width: 52, height: 72, background: CARD_FACE,
-        border: `2px solid ${color}`, borderRadius: 6,
-        display: 'flex', alignItems: 'center', justifyContent: 'center',
-        fontFamily: "'Cinzel', serif",
-        fontSize: '0.68rem', fontWeight: 600, letterSpacing: '0.03em',
-        color: CARD_INK, padding: 4,
-        textAlign: 'center', boxShadow: `0 0 16px ${color}88`, opacity: 0.9,
-        pointerEvents: 'none',
-      }}>
-        {def?.name.split(' ').pop() ?? item.cardId}
+      <div style={{ pointerEvents: 'none', transform: 'rotate(-4deg) scale(1.05)', filter: `drop-shadow(0 12px 24px rgba(0,0,0,0.8)) drop-shadow(0 0 14px ${color})` }}>
+        <GameCard cardId={item.cardId} size="sm" />
       </div>
     );
   }
-  const shape = item.followerClass === 'incarnation' ? '■'
-              : item.followerClass === 'warrior'     ? '▲'
-              :                                        '▌';
+  const art = followerArt(item.power, item.followerClass);
+  const size = item.followerClass === 'incarnation' ? 60 : item.followerClass === 'warrior' ? 50 : 42;
   return (
     <div style={{
-      width: 32, height: 32,
-      display: 'flex', alignItems: 'center', justifyContent: 'center',
-      fontSize: item.followerClass === 'warrior' ? '1.4rem' : '1.1rem',
-      color, opacity: 0.9,
-      filter: `drop-shadow(0 0 6px ${color})`,
+      width: size, height: size, borderRadius: '50%',
+      background: art ? `#120d0a url(${art}) center 25% / cover` : color,
+      boxShadow: `0 0 0 2px #0a0604, 0 0 0 4px ${color}, 0 0 22px ${color}, 0 10px 20px rgba(0,0,0,0.8)`,
       pointerEvents: 'none',
-    }}>
-      {shape}
-    </div>
+    }} />
   );
 }
 
@@ -175,7 +171,25 @@ function findFollower(state: GameState, followerId: string) {
 
 function GameInner({ gameId, myPowers, players, isMultiplayer }: GameInnerProps) {
   const { state: serverState, setState } = useGame();
-  const { state: streamState, events, lastEvent, chat, connected, syncAfterAction, paused, resume } = useGameStream(gameId);
+  const { settings } = useSettings();
+  const timingRef = useRef({ myPowers, cinematics: settings.cinematics, speed: SPEED_FACTOR[settings.animSpeed] });
+  timingRef.current = { myPowers, cinematics: settings.cinematics, speed: SPEED_FACTOR[settings.animSpeed] };
+  const durationFor = useCallback((ev: GameEvent) => eventDuration(ev, timingRef.current), []);
+  const { state: streamState, events, lastEvent, chat, connected, syncAfterAction, paused, resume, subscribe, hurry } = useGameStream(gameId, { eventDuration: durationFor });
+
+  // Space / Escape fast-forwards whatever the other gods are doing.
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== ' ' && e.key !== 'Escape') return;
+      const t = e.target as HTMLElement | null;
+      // Leave typing and focused buttons (Space activates them) alone.
+      if (t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.tagName === 'BUTTON' || t.isContentEditable)) return;
+      if (e.key === ' ') e.preventDefault();
+      hurry();
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [hurry]);
 
   const [pendingAction, setPendingAction]         = useState<Action | null>(null);
   const [pendingOnPlayChoice, setPendingOnPlayChoice] = useState<Action | null>(null);
@@ -410,6 +424,18 @@ function GameInner({ gameId, myPowers, players, isMultiplayer }: GameInnerProps)
       >;
   }, [displayState, myPowerEarly]);
 
+  // What the player can actually do this turn — the tableau dims everything else.
+  const playableCardIds = useMemo(() => new Set(legalPlayCardActions.map((a) => a.cardId)), [legalPlayCardActions]);
+  const summonableClasses = useMemo(() => {
+    const out = new Set<FollowerClass>();
+    if (!displayState) return out;
+    for (const a of legalSummonActions) {
+      const fig = findFollower(displayState, a.followerId);
+      if (fig && fig.regionId === null) out.add(fig.class);
+    }
+    return out;
+  }, [legalSummonActions, displayState]);
+
   const canSummon = useCallback(
     (regionId: RegionId) =>
       legalSummonActions.some((a) => {
@@ -447,7 +473,7 @@ function GameInner({ gameId, myPowers, players, isMultiplayer }: GameInnerProps)
       if (!fig) continue;
       // Reserve-only: don't show on-board figures being moved.
       if (fig.regionId !== null) continue;
-      const label = fig.class.charAt(0).toUpperCase() + fig.class.slice(1);
+      const label = fig.class;
       const cost = (a as { cost?: number }).cost
         ?? (displayState.powers[myPowerEarly!]!.powerPoints
             - (applyActionForPreview(displayState, a).state.powers[myPowerEarly!]!.powerPoints));
@@ -616,13 +642,7 @@ function GameInner({ gameId, myPowers, players, isMultiplayer }: GameInnerProps)
 
   // ── Render ───────────────────────────────────────────────────────────────────
 
-  if (!displayState) {
-    return (
-      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', height: '100%', color: PAPER_FADE }}>
-        Connecting…
-      </div>
-    );
-  }
+  if (!displayState) return <LoadingScreen />;
 
   // Use server state for status bar so "Acting:" doesn't jump ahead of the buffer
   const statusState = serverState ?? displayState;
@@ -636,6 +656,8 @@ function GameInner({ gameId, myPowers, players, isMultiplayer }: GameInnerProps)
       ? serverPending.waitingFor
       : null;
   const isMyTurn        = myPower !== null;
+  // The tableau stays up for the whole game so the board never jumps in size.
+  const tablePower: Power | null = myPower ?? myPowers[0] ?? null;
   const isSummoningTurn = isMyTurn && serverPending?.actionKind === 'summoning_action';
 
   // After applying pendingAction client-side, the engine may pause for a follow-up choice
@@ -663,7 +685,7 @@ function GameInner({ gameId, myPowers, players, isMultiplayer }: GameInnerProps)
 
   return (
     <DndContext sensors={sensors} onDragStart={handleDragStart} onDragEnd={handleDragEnd}>
-      <div style={{ display: 'flex', flexDirection: 'column', height: '100%', background: INK, overflow: 'hidden' }}>
+      <div className="game-ui" style={{ display: 'flex', flexDirection: 'column', height: '100%', background: INK, overflow: 'clip' }}>
 
         {/* Status bar shows committed state so Acting doesn't flicker ahead */}
         <StatusBar
@@ -676,16 +698,12 @@ function GameInner({ gameId, myPowers, players, isMultiplayer }: GameInnerProps)
         />
 
         {/* Main area */}
-        <div style={{ display: 'flex', height: 'calc(100vh - 200px)', minHeight: 0, gap: 8, padding: '8px 0 8px 8px' }}>
+        <div style={{ display: 'flex', flex: 1, minHeight: 0, gap: 8, padding: '8px 0 8px 8px' }}>
 
           {/* Board */}
-          <div style={{ flex: 1, minHeight: 0, minWidth: 0, position: 'relative' }}>
-            {anim.phaseBanner && (
-              <div className="phase-banner" key={anim.phaseBanner}>
-                <span className="phase-banner-text">{anim.phaseBanner}</span>
-              </div>
-            )}
-            <Board
+          {/* marginBottom leaves room for the hand, whose cards rise over the table edge */}
+          <div style={{ flex: 1, minHeight: 0, minWidth: 0, position: 'relative', display: 'flex', justifyContent: 'center', marginBottom: tablePower ? 40 : 0 }}>
+            <GameBoard
               state={(anim.animationPhase ? anim.displayState : displayState) ?? displayState}
               highlightRegions={activeDrag ? highlightRegions : onPlayHighlight}
               dimmedRegions={activeDrag ? dimmedRegions : undefined}
@@ -705,13 +723,33 @@ function GameInner({ gameId, myPowers, players, isMultiplayer }: GameInnerProps)
               onSummonClick={isSummoningTurn && !pendingAction && !anim.animationPhase ? handleSummonClick : undefined}
               canSummon={isSummoningTurn && !pendingAction && !anim.animationPhase ? canSummon : undefined}
             />
+            {tablePower && <ControlsHint />}
+            <SafeBoundary
+              label="cinematics"
+              resetKey={(serverState ?? displayState).round}
+              fallback={paused ? (
+                // Never strand the player behind a crashed overlay at the battle pause.
+                <div style={{ position: 'absolute', left: 0, right: 0, bottom: 16, display: 'flex', justifyContent: 'center', zIndex: 90 }}>
+                  <button className="primary" onClick={resume}>Continue to Corruption</button>
+                </div>
+              ) : null}
+            >
+              <CinematicLayer
+                subscribe={subscribe}
+                events={events}
+                state={serverState ?? displayState}
+                myPowers={myPowers}
+                paused={paused}
+                onResume={resume}
+              />
+            </SafeBoundary>
           </div>
 
           {/* Middle: non-summoning action panels */}
           {(needsOnPlayChoice || needsApprenticeChoice || (isMyTurn && serverPending?.actionKind !== 'summoning_action')) && (
-            <div style={{ width: 240, display: 'flex', flexDirection: 'column', gap: 8, minHeight: 0, flexShrink: 0 }}>
+            <div style={{ width: 270, display: 'flex', flexDirection: 'column', gap: 8, minHeight: 0, flexShrink: 0, ['--accent' as string]: myPower ? POWER_COLORS[myPower] : undefined }}>
               {needsOnPlayChoice && myPower && !pendingOnPlayChoice && onPlayContext && (
-                <div style={{ background: PARCHMENT, border: `2px solid ${BRASS}`, borderRadius: 8, padding: '0.75rem', flexShrink: 0 }}>
+                <div className="ap-dock">
                   <CardOnPlayChoicePanel
                     state={displayState}
                     myPower={myPower}
@@ -723,7 +761,7 @@ function GameInner({ gameId, myPowers, players, isMultiplayer }: GameInnerProps)
               )}
 
               {needsApprenticeChoice && myPower && afterPlayPending && (
-                <div style={{ background: PARCHMENT, border: `2px solid ${BRASS}`, borderRadius: 8, padding: '0.75rem', flexShrink: 0 }}>
+                <div className="ap-dock">
                   <div style={{ fontSize: '0.8rem', color: PAPER, marginBottom: 6, fontWeight: 600 }}>
                     Chaos Stone
                   </div>
@@ -750,7 +788,7 @@ function GameInner({ gameId, myPowers, players, isMultiplayer }: GameInnerProps)
               )}
 
               {isMyTurn && serverPending?.actionKind !== 'summoning_action' && (
-                <div style={{ background: PARCHMENT, border: `2px solid ${BRASS_DIM}`, borderRadius: 8, padding: '0.75rem', flexShrink: 0 }}>
+                <div className="ap-dock">
                   {submitError && <p style={{ color: ERROR, fontSize: '0.8rem', marginBottom: 6 }}>{submitError}</p>}
                   <ActionPanel
                     state={displayState}
@@ -775,33 +813,16 @@ function GameInner({ gameId, myPowers, players, isMultiplayer }: GameInnerProps)
           />
         </div>
 
-        {paused && (
-          <div style={{ position: 'fixed', bottom: 0, left: 0, right: 0, display: 'flex', justifyContent: 'center', padding: '12px 8px', background: PARCHMENT, borderTop: `1px solid ${BORDER_HI}`, zIndex: 50 }}>
-            <button
-              onClick={resume}
-              style={{
-                fontSize: '0.85rem',
-                padding: '8px 32px',
-                borderRadius: 6,
-                border: 'none',
-                background: RUINED,
-                color: ERROR,
-                fontWeight: 700,
-                cursor: 'pointer',
-              }}
-            >
-              Continue to Corruption Phase
-            </button>
-          </div>
-        )}
-        {!anim.animationPhase && myPower && (
+        {tablePower && (
           <Tableau
             state={serverState ?? displayState}
             displayState={displayState}
-            myPower={myPower}
+            myPower={tablePower}
             selectedCardId={selectedCardId}
             onSelectCard={setSelectedCardId}
             pendingAction={pendingOnPlayChoice ?? pendingAction}
+            playable={isSummoningTurn && !pendingAction && !pendingOnPlayChoice ? { cards: playableCardIds, classes: summonableClasses } : undefined}
+            onHurry={hurry}
             onUndo={handleUndo}
             onEndTurn={isSummoningTurn && (!needsOnPlayChoice || !!pendingOnPlayChoice) && !needsApprenticeChoice ? handleEndTurn : undefined}
             submitError={submitError}
@@ -845,10 +866,14 @@ function GameInner({ gameId, myPowers, players, isMultiplayer }: GameInnerProps)
                 <button
                   key={cardId}
                   onClick={() => stageFromSlotPopup(cardId)}
-                  className="gpopup-item"
+                  className="gpopup-item gpopup-rich"
                 >
-                  <span>{name}</span>
-                  <span className="gpopup-item-cost">PP {cost}</span>
+                  <GameCard cardId={cardId} size="xs" />
+                  <span className="gpopup-rich-text">
+                    <span className="gpopup-rich-name">{name}</span>
+                    <span className="gpopup-rich-sub">{def?.effect}</span>
+                  </span>
+                  <span className="gpopup-gem" style={{ ['--accent' as string]: myPowerEarly ? POWER_COLORS[myPowerEarly] : undefined }}>{cost}</span>
                 </button>
               );
             })}
@@ -878,16 +903,29 @@ function GameInner({ gameId, myPowers, players, isMultiplayer }: GameInnerProps)
             {summonChoices.length === 0 && (
               <div className="gpopup-empty">No summon options.</div>
             )}
-            {summonChoices.map(({ action, label, cost }, i) => (
-              <button
-                key={`${action.followerId}-${i}`}
-                onClick={() => stageFromSummonPopup(action)}
-                className="gpopup-item"
-              >
-                <span>{label}</span>
-                <span className="gpopup-item-cost">PP {cost}</span>
-              </button>
-            ))}
+            {summonChoices.map(({ action, label, cost }, i) => {
+              const cls = label as FollowerClass;
+              const pw = action.power;
+              const art = followerArt(pw, cls);
+              const stats = FOLLOWERS[pw][cls];
+              const upId = UPGRADES.find((u) => u.power === pw && u.upgradeType === cls)?.id;
+              const up = !!upId && displayState.powers[pw]!.upgradesInPlay.includes(upId);
+              const st = up ? stats.upgraded : stats.base;
+              return (
+                <button
+                  key={`${action.followerId}-${i}`}
+                  onClick={() => stageFromSummonPopup(action)}
+                  className="gpopup-item gpopup-rich"
+                >
+                  <span className="gpopup-portrait" style={{ ['--ring' as string]: POWER_COLORS[pw], backgroundImage: art ? `url(${art})` : undefined }} />
+                  <span className="gpopup-rich-text">
+                    <span className="gpopup-rich-name">{stats.name}</span>
+                    <span className="gpopup-rich-sub">{cls} · attack {st.attack} · defense {st.defense}</span>
+                  </span>
+                  <span className="gpopup-gem" style={{ ['--accent' as string]: POWER_COLORS[pw] }}>{cost}</span>
+                </button>
+              );
+            })}
           </div>
         </div>
       )}
@@ -966,6 +1004,20 @@ export default function GamePage() {
   const [initialState, setInitialState] = useState<GameState | null>(null);
   const [isMultiplayer, setIsMultiplayer] = useState(false);
   const [error, setError] = useState('');
+  const shakeRef = useRef<HTMLDivElement>(null);
+
+  // Warm the browser cache with every painting while the table sets up, so
+  // cards and portraits never pop in mid-cinematic.
+  useEffect(() => {
+    const idle = (window as unknown as { requestIdleCallback?: (cb: () => void) => number }).requestIdleCallback ?? ((cb: () => void) => window.setTimeout(cb, 400));
+    idle(() => {
+      for (const url of allArtUrls()) {
+        const img = new Image();
+        img.decoding = 'async';
+        img.src = url;
+      }
+    });
+  }, []);
 
   useEffect(() => {
     if (!id || !userId) return;
@@ -1005,9 +1057,13 @@ export default function GamePage() {
 
   return (
     <GameProvider gameId={id} myPower={myPowers[0] ?? null} initialState={initialState}>
-      <div style={{ height: '100vh', display: 'flex', flexDirection: 'column', overflow: 'hidden' }}>
-        <GameInner gameId={id} myPowers={myPowers} players={players} isMultiplayer={isMultiplayer} />
-      </div>
+      <SoundProvider>
+        <FxProvider shakeRoot={shakeRef}>
+          <div ref={shakeRef} style={{ height: '100vh', display: 'flex', flexDirection: 'column', overflow: 'clip' }}>
+            <GameInner gameId={id} myPowers={myPowers} players={players} isMultiplayer={isMultiplayer} />
+          </div>
+        </FxProvider>
+      </SoundProvider>
     </GameProvider>
   );
 }

@@ -416,3 +416,259 @@
   letter-spacing: 0.15em;
   color: var(--game-brass);
 }
+
+/* ── God medallions (status bar) ─────────────────────────────────────────── */
+.gsb-pow {
+  flex-direction: row !important;
+  align-items: center !important;
+  gap: 7px !important;
+  min-width: 0 !important;
+  padding: 2px 6px 2px 2px;
+  border-radius: 26px 4px 4px 26px;
+  transition: background 0.3s, opacity 0.2s;
+}
+.gsb-pow.is-acting { background: linear-gradient(90deg, color-mix(in srgb, var(--accent) 22%, transparent), transparent); }
+.gsb-pow-body { display: flex; flex-direction: column; align-items: flex-start; gap: 1px; }
+.gsb-pow-body .gsb-pow-vp { font-size: 1.05rem; }
+.gsb-pow-stats em { font-size: 0.6rem; }
+.gsb-medal {
+  position: relative;
+  width: 44px;
+  height: 44px;
+  flex-shrink: 0;
+}
+.gsb-medal-art {
+  position: absolute;
+  inset: 4px;
+  border-radius: 50%;
+  background: #120d0a center 18% / cover;
+  box-shadow: inset 0 0 8px rgba(0,0,0,0.8);
+}
+.gsb-medal-ring { position: absolute; inset: 0; width: 100%; height: 100%; filter: drop-shadow(0 0 3px var(--accent)); }
+.gsb-medal.is-acting::after {
+  content: '';
+  position: absolute;
+  inset: -3px;
+  border-radius: 50%;
+  border: 2px solid var(--accent);
+  animation: medal-pulse 1.3s ease-in-out infinite;
+}
+@keyframes medal-pulse { 0% { opacity: 0.9; transform: scale(0.94); } 100% { opacity: 0; transform: scale(1.25); } }
+
+/* World-track chips carry their painting */
+.gsb-wc {
+  width: 96px !important;
+  height: 40px !important;
+  background-size: cover !important;
+  background-position: center 35% !important;
+}
+.gsb-wc-name { text-shadow: 0 1px 3px #000, 0 0 6px #000; }
+
+/* ── Settings popover ───────────────────────────────────────────────────── */
+.gsb-gear { margin-right: 4px; }
+.gset {
+  position: fixed;
+  width: 280px;
+  z-index: 1000;
+  padding: 12px 14px;
+  background: linear-gradient(180deg, var(--game-parchment), var(--game-ink));
+  border: 1px solid var(--game-border-hi);
+  box-shadow: 0 14px 40px rgba(0,0,0,0.75);
+  font-family: 'Cinzel', serif;
+  color: var(--game-paper);
+}
+.gset-title {
+  font-size: 0.66rem;
+  font-weight: 700;
+  letter-spacing: 0.3em;
+  text-transform: uppercase;
+  color: var(--game-brass-hot);
+  margin-bottom: 6px;
+}
+.gset-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 5px 0;
+  font-size: 0.78rem;
+  letter-spacing: 0.06em;
+}
+.gset-row input[type="range"] { width: 130px; accent-color: var(--game-brass); }
+.gset-toggle {
+  position: relative;
+  width: 38px;
+  height: 20px;
+  padding: 0;
+  border-radius: 10px;
+  background: #2a1d14;
+  border: 1px solid var(--game-border-hi);
+}
+.gset-toggle i {
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  background: var(--game-paper-fade);
+  transition: left 0.15s, background 0.15s;
+}
+.gset-toggle.is-on { background: #5a3a1c; border-color: var(--game-brass); }
+.gset-toggle.is-on i { left: 20px; background: #f4e6cc; }
+.gset-choice { display: flex; }
+.gset-choice button {
+  padding: 3px 9px;
+  font: 600 0.68rem 'Cinzel', serif;
+  letter-spacing: 0.08em;
+  border-radius: 0;
+  background: #1a120b;
+  color: var(--game-paper-dim);
+  border: 1px solid var(--game-border-hi);
+  margin-left: -1px;
+}
+.gset-choice button.is-on { background: #5a3a1c; color: #f4e6cc; border-color: var(--game-brass); position: relative; z-index: 1; }
+.gsb-powers { gap: 0.3rem !important; }
+.gsb-pow-stats { gap: 5px !important; font-size: 0.62rem !important; }
+.gsb { gap: 0.6rem !important; }
+@media (max-width: 1560px) {
+  .gsb-acting { display: none; }
+  .gsb-wc { width: 78px !important; }
+}
+@media (max-width: 1280px) {
+  .gsb-pow-stats { display: none !important; }
+}
+
+/* ── Rich popup rows (summon / play card) ─────────────────────────────────── */
+.gpopup-rich {
+  display: grid !important;
+  grid-template-columns: auto 1fr auto;
+  align-items: center;
+  gap: 10px;
+  min-width: 290px;
+  text-align: left;
+  padding: 6px 10px !important;
+}
+.gpopup-rich .gc { flex-shrink: 0; }
+.gpopup-rich-text { display: flex; flex-direction: column; gap: 1px; min-width: 0; }
+.gpopup-rich-name { font-family: 'Cinzel', serif; font-weight: 700; font-size: 0.82rem; letter-spacing: 0.04em; color: var(--game-paper); }
+.gpopup-rich-sub {
+  font-family: 'IM Fell English', serif;
+  font-size: 0.74rem;
+  color: var(--game-paper-dim);
+  line-height: 1.2;
+  max-width: 230px;
+  overflow: hidden;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  text-transform: none;
+}
+.gpopup-portrait {
+  width: 40px;
+  height: 40px;
+  border-radius: 50%;
+  background: #120d0a center 25% / cover;
+  box-shadow: 0 0 0 2px #0a0604, 0 0 0 3.5px var(--ring);
+}
+.gpopup-gem {
+  width: 26px;
+  height: 26px;
+  border-radius: 50%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font: 900 0.85rem 'Cinzel', serif;
+  color: #fff8ec;
+  background: radial-gradient(circle at 35% 30%, rgba(255,255,255,0.45), transparent 40%), radial-gradient(circle at 50% 60%, var(--accent, #a97140), color-mix(in srgb, var(--accent, #a97140) 40%, black) 85%);
+  box-shadow: 0 0 0 1.5px #0a0604, 0 0 0 2.5px #8a6034;
+}
+
+/* ── Loading screen ──────────────────────────────────────────────────────── */
+.loading-screen {
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 28px;
+  background: radial-gradient(ellipse at 50% 45%, #1c130c, #050302 70%);
+}
+.loading-gods { display: flex; gap: 22px; }
+.loading-god {
+  position: relative;
+  width: 86px;
+  height: 86px;
+  border-radius: 50%;
+  box-shadow: 0 0 0 2px #0a0604, 0 0 0 3.5px var(--accent);
+  animation: god-wake 1.4s ease-in-out infinite alternate;
+  opacity: 0.35;
+}
+.loading-god-art {
+  position: absolute;
+  inset: 0;
+  border-radius: 50%;
+  background: #120d0a center 18% / cover;
+}
+.loading-god-sigil {
+  position: absolute;
+  right: -6px;
+  bottom: -6px;
+  color: var(--accent);
+  background: #0a0604;
+  border-radius: 50%;
+  padding: 3px;
+  display: flex;
+  box-shadow: 0 0 0 1.5px var(--accent);
+}
+@keyframes god-wake {
+  from { opacity: 0.25; filter: grayscale(0.8); }
+  to { opacity: 1; filter: none; box-shadow: 0 0 0 2px #0a0604, 0 0 0 3.5px var(--accent), 0 0 30px var(--accent); }
+}
+.loading-label {
+  font: 700 0.8rem 'Cinzel', serif;
+  letter-spacing: 0.5em;
+  text-transform: uppercase;
+  color: #9a8a74;
+  animation: waiting 2.4s ease-in-out infinite;
+}
+.gsb-vp-pop { display: inline-block; animation: vp-pop 0.7s cubic-bezier(.2,1.6,.4,1); }
+@keyframes vp-pop {
+  0% { transform: scale(1.9); color: #ffe08a; text-shadow: 0 0 14px #ffc860; }
+  100% { transform: scale(1); }
+}
+
+/* Log: engraved phase dividers */
+.log-phase {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 8px 0 3px;
+  font: 700 0.6rem 'Cinzel', serif;
+  letter-spacing: 0.3em;
+  text-transform: uppercase;
+  color: var(--game-brass);
+}
+.log-phase::before, .log-phase::after {
+  content: '';
+  flex: 1;
+  height: 1px;
+  background: linear-gradient(90deg, transparent, var(--game-border-hi), transparent);
+}
+/* Race to 50 VP */
+.gsb-vp-bar {
+  display: block;
+  width: 58px;
+  height: 3px;
+  background: rgba(255,255,255,0.08);
+  border-radius: 2px;
+  overflow: hidden;
+  margin: 1px 0 2px;
+}
+.gsb-vp-bar i {
+  display: block;
+  height: 100%;
+  background: linear-gradient(90deg, color-mix(in srgb, var(--accent) 50%, #000), var(--accent));
+  box-shadow: 0 0 6px var(--accent);
+  transition: width 0.8s cubic-bezier(.2,.9,.3,1);
+}

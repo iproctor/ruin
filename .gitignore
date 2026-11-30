@@ -26,3 +26,6 @@ packages/ai/data/demos.jsonl
 *.cpuprofile
 .claude/settings.local.json
 .lan-farm/
+
+# Raw generated art (processed webp lives in packages/client/src/assets/art)
+packages/client/art-src/

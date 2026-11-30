@@ -8,6 +8,7 @@ import { INK, SOOT, PARCHMENT, BORDER, PAPER, PAPER_DIM, PAPER_FADE, BRASS, BRAS
 import CardTooltip from './CardTooltip.js';
 import FollowerTooltip from './FollowerTooltip.js';
 import BattlePane from './BattlePane.js';
+import { followerArt, chaosCardArt, regionArt } from '../lib/art.js';
 import type { DragItem } from '../types/drag.js';
 
 // ── Region layout ─────────────────────────────────────────────────────────────
@@ -35,7 +36,7 @@ export const REGION_POSITIONS: Record<RegionId, { x: number; y: number; w: numbe
 
 // ── Token display ─────────────────────────────────────────────────────────────
 
-const TOKEN_COLORS: Record<TokenType, string> = {
+export const TOKEN_COLORS: Record<TokenType, string> = {
   event:       '#6366f1',
   hero:        '#f59e0b',
   noble:       '#eab308',
@@ -240,7 +241,7 @@ function FigureCluster({ figures, x, y, powers, animationKilledIds, hideKilled, 
         const animStyle = (isAppearing || isMoving) ? 'summoning-appear' : undefined;
         const key = slot.kind === 'single' ? slot.figure.id : `grp-${index}-${figureGroupKey(fig)}`;
         return (
-          <g key={key}>
+          <g key={key} data-anchor={`fig-${fig.id}`}>
             {(isAppearing || isMoving) && (
               <circle
                 cx={fx} cy={fy}
@@ -257,12 +258,35 @@ function FigureCluster({ figures, x, y, powers, animationKilledIds, hideKilled, 
               onMouseMove={e => setHovered({ fig, mx: e.clientX, my: e.clientY })}
               onMouseLeave={() => setHovered(null)}
             >
-              {needsOuterRing && fig.class === 'incarnation' && <Square   cx={fx} cy={fy} r={10} fill="none" opacity={op} stroke={controlledColor!} strokeWidth={1.5} />}
-              {needsOuterRing && fig.class === 'warrior'     && <Triangle cx={fx} cy={fy} r={8}  fill="none" opacity={op} stroke={controlledColor!} strokeWidth={1.5} />}
-              {needsOuterRing && fig.class === 'cultist'     && <CultistShape cx={fx} cy={fy}    fill="none" opacity={op} stroke={controlledColor!} strokeWidth={1.5} />}
-              {fig.class === 'incarnation' && <Square   cx={fx} cy={fy} r={8} {...sp} />}
-              {fig.class === 'warrior'     && <Triangle cx={fx} cy={fy} r={6} {...sp} />}
-              {fig.class === 'cultist'     && <CultistShape cx={fx} cy={fy} {...sp} />}
+              {(() => {
+                // Portrait token: painted face inside a ring in the owner's colour.
+                const art = followerArt(fig.power, fig.class);
+                const r = fig.class === 'incarnation' ? 8 : fig.class === 'warrior' ? 7 : 6;
+                if (!art) {
+                  return (
+                    <>
+                      {needsOuterRing && fig.class === 'incarnation' && <Square   cx={fx} cy={fy} r={10} fill="none" opacity={op} stroke={controlledColor!} strokeWidth={1.5} />}
+                      {needsOuterRing && fig.class === 'warrior'     && <Triangle cx={fx} cy={fy} r={8}  fill="none" opacity={op} stroke={controlledColor!} strokeWidth={1.5} />}
+                      {needsOuterRing && fig.class === 'cultist'     && <CultistShape cx={fx} cy={fy}    fill="none" opacity={op} stroke={controlledColor!} strokeWidth={1.5} />}
+                      {fig.class === 'incarnation' && <Square   cx={fx} cy={fy} r={8} {...sp} />}
+                      {fig.class === 'warrior'     && <Triangle cx={fx} cy={fy} r={6} {...sp} />}
+                      {fig.class === 'cultist'     && <CultistShape cx={fx} cy={fy} {...sp} />}
+                    </>
+                  );
+                }
+                return (
+                  <g opacity={op === 0.9 ? 1 : 0.35}>
+                    {needsOuterRing && <circle cx={fx} cy={fy} r={r + 3} fill="none" stroke={controlledColor!} strokeWidth={1.5} />}
+                    <circle cx={fx} cy={fy} r={r + 1.2} fill={color} stroke={glowStroke ?? '#0a0604'} strokeWidth={glowStroke ? 1.5 : 0.6} />
+                    <image
+                      href={art}
+                      x={fx - r} y={fy - r} width={r * 2} height={r * 2}
+                      preserveAspectRatio="xMidYMin slice"
+                      style={{ clipPath: 'circle(50%)', filter: fig.tipped || isAnimKilled ? 'grayscale(1)' : undefined }}
+                    />
+                  </g>
+                );
+              })()}
               {slot.kind === 'group' && (
                 <text
                   x={fx + 7} y={fy + 3}
@@ -335,10 +359,19 @@ function MiniCard({ cardId, width, height, onHover, isPending, isAppearing }: {
           strokeWidth={isPending ? 2 : isPersistent ? 1.5 : 0.75}
           strokeDasharray={isPending ? '3 2' : undefined}
         />
+      {isChaos && chaosCardArt(cardId) && (
+        <image
+          href={chaosCardArt(cardId)}
+          width={width} height={height}
+          preserveAspectRatio="xMidYMid slice"
+          opacity={0.6}
+          style={{ clipPath: 'inset(0 round 3px)' }}
+        />
+      )}
       <rect width={width} height={3} rx={1} fill={accentColor} opacity={0.95} />
       <text x={3} y={12} fill={CARD_INK} fontSize="8" fontWeight="600"
         fontFamily="'Cinzel', serif" letterSpacing="0.02em"
-        style={{ userSelect: 'none' }}>
+        style={{ userSelect: 'none', paintOrder: 'stroke' }} stroke="#0a0604" strokeWidth={2.2} strokeLinejoin="round">
         {name.slice(0, 10)}
       </text>
       {cost !== null && (
@@ -366,6 +399,7 @@ function RegionDropZone({ regionId, pos, onClick, active }: {
     <div
       ref={setNodeRef}
       onClick={onClick}
+      data-anchor={`region-${regionId}`}
       style={{
         position: 'absolute',
         left:   `${(pos.x / BOARD_VIEWBOX_W) * 100}%`,
@@ -701,7 +735,7 @@ function RegionContent({ regionId, pos, state, isHighlighted, isDimmed, pendingC
           const slotIdx = si as 0 | 1;
           const canClick = !card && !!onSlotClick && (slotPlayable?.(regionId, slotIdx) ?? false);
           return (
-            <g key={si} transform={`translate(${si * (cardSlotW + 4)}, 0)`}>
+            <g key={si} transform={`translate(${si * (cardSlotW + 4)}, 0)`} data-anchor={`slot-${regionId}-${si}`}>
               {card ? (
                 <MiniCard cardId={card.cardId} width={cardSlotW} height={cardSlotH} onHover={onCardHover} isPending={isPending}
                   isAppearing={summoningAnim?.appearingCards.has(`${regionId}-${si}`) ?? false} />
@@ -728,7 +762,7 @@ function RegionContent({ regionId, pos, state, isHighlighted, isDimmed, pendingC
 
 // ── World token tooltip ──────────────────────────────────────────────────────
 
-const TOKEN_NAMES: Record<TokenType, string> = {
+export const TOKEN_NAMES: Record<TokenType, string> = {
   event: 'Event Token',
   hero: 'Hero Token',
   noble: 'Noble Token',
@@ -746,7 +780,7 @@ const TOKEN_DESCRIPTIONS: Record<TokenType, string> = {
   chaos_stone: 'Counts as +1 corruption in this region during the corruption phase. Tenzen gains dial advancement when corrupting a region with 2 chaos stones/magic symbols.',
 };
 
-function TokenTooltip({ token, x, y }: { token: TokenType; x: number; y: number }) {
+export function TokenTooltip({ token, x, y }: { token: TokenType; x: number; y: number }) {
   const left = Math.min(x + 14, window.innerWidth - 240);
   const top  = Math.min(y + 14, window.innerHeight - 140);
   const color = TOKEN_COLORS[token];
@@ -774,7 +808,7 @@ const POWER_LABELS: Record<Power, string> = {
   xarm: 'Xarm', gormen: 'Gormen', tenzen: 'Tenzen', lasha: 'Lasha',
 };
 
-function RegionInfoTooltip({ state, regionId, x, y }: {
+export function RegionInfoTooltip({ state, regionId, x, y }: {
   state: GameState; regionId: RegionId; x: number; y: number;
 }) {
   const region = state.regions[regionId];
@@ -804,11 +838,14 @@ function RegionInfoTooltip({ state, regionId, x, y }: {
     .filter(p => presentPowers.has(p))
     .map(p => ({ p, d: getPowerDomination(state, regionId, p) }));
 
-  const left = Math.min(x + 14, window.innerWidth - 240);
-  const top  = Math.min(y + 14, window.innerHeight - 200);
+  const left = Math.min(x + 14, window.innerWidth - 250);
+  const top  = Math.max(8, Math.min(y + 14, window.innerHeight - 330));
 
   return createPortal(
     <div className="gt" style={{ left, top, width: 240 }}>
+      {regionArt(regionId) && (
+        <div style={{ margin: '-10px -12px 8px', height: 90, background: `linear-gradient(180deg, transparent 40%, rgba(22,26,31,0.95)), url(${regionArt(regionId)}) center / cover`, borderRadius: '2px 2px 0 0' }} />
+      )}
       <div className="gt-title" style={{ margin: 0, marginBottom: 4 }}>{def.name}</div>
       {def.populous && (
         <div className="gt-sublabel" style={{ color: 'var(--game-brass-hot)', marginBottom: 4 }}>Populous</div>
