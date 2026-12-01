@@ -178,7 +178,7 @@ NON_XARM_FIELD_PENALTY=${NON_XARM_FIELD_PENALTY:-0.125}
 export NON_XARM_FIELD_PENALTY
 # Collection-only MCTS leaf shaping: nudge early/midgame searches toward
 # concentrated pre-ruin corruption projects. H2H does not read this knob.
-RUIN_PRESSURE_LAMBDA=${RUIN_PRESSURE_LAMBDA:-0.08}
+RUIN_PRESSURE_LAMBDA=${RUIN_PRESSURE_LAMBDA:-0}
 RUIN_PRESSURE_MAX_ROUND=${RUIN_PRESSURE_MAX_ROUND:-3}
 export RUIN_PRESSURE_LAMBDA
 export RUIN_PRESSURE_MAX_ROUND
@@ -388,9 +388,19 @@ while true; do
   # curator is metadata-aware, but it can also fall back to legacy rows.
   RECENT_FILE="$DATA_DIR/training_recent.jsonl"
   RAW_RECENT_FILE="$DATA_DIR/training_recent_raw.jsonl"
-  # Start with all new data (inbox)
-  cat "$INBOX"/*.jsonl > "$RAW_RECENT_FILE"
-  NEW_COUNT=$INBOX_COUNT
+  # Cap inbox files taken to the newest TRAIN_WINDOW so an overnight/sleep
+  # backlog never creates a multi-GB training_recent.jsonl that OOMs the trainer.
+  NEW_FILES=$(ls -t "$INBOX"/*.jsonl 2>/dev/null | head -"$TRAIN_WINDOW")
+  : > "$RAW_RECENT_FILE"
+  if [ -n "$NEW_FILES" ]; then
+    echo "$NEW_FILES" | while read -r f; do cat "$f"; done >> "$RAW_RECENT_FILE"
+    NEW_COUNT=$(echo "$NEW_FILES" | wc -l | tr -d ' ')
+  else
+    NEW_COUNT=0
+  fi
+  if [ "$INBOX_COUNT" -gt "$TRAIN_WINDOW" ]; then
+    echo "  · capped inbox ${INBOX_COUNT} → newest ${NEW_COUNT} batches (window ${TRAIN_WINDOW})" | tee -a "$LOG_FILE"
+  fi
   # Fill remaining window slots from most-recent archive files
   FILL_COUNT=$((TRAIN_WINDOW - NEW_COUNT))
   if [ "$FILL_COUNT" -gt 0 ]; then

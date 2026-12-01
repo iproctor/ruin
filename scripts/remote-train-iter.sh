@@ -81,7 +81,7 @@ train_one() {
     # eliminates ep-0 NOOPs (2.4x higher policy density per mini-batch).
     if [ -n "$EFFECTIVE_WARM" ] && [ -f "$EFFECTIVE_WARM" ] && grep -q '"graph_region"' "$EFFECTIVE_WARM" 2>/dev/null; then
       EFF_LR="${WARM_GRAPH_LR:-6e-5}"
-      GRAPH_L2="${WARM_GRAPH_L2:-5e-2}"
+      GRAPH_L2="${WARM_GRAPH_L2:-1e-2}"
       GRAPH_WARMUP="${WARM_GRAPH_WARMUP:-60}"
       EFF_EPOCHS="${WARM_GRAPH_EPOCHS:-4}"
       VAL_SUBSAMPLE="${WARM_GRAPH_VAL_SUBSAMPLE:-0.35}"

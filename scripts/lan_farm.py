@@ -815,7 +815,7 @@ if [ -n "$LAN_TOKEN" ]; then
 fi
 
 echo "[join] downloading worker agent..."
-curl -fsSL "${{AUTH_HEADER[@]}}" "$SERVER_URL/worker.mjs" -o "$INSTALL_DIR/worker.mjs.tmp"
+curl -fsSL ${{AUTH_HEADER[@]+"${{AUTH_HEADER[@]}}"}} "$SERVER_URL/worker.mjs" -o "$INSTALL_DIR/worker.mjs.tmp"
 mv "$INSTALL_DIR/worker.mjs.tmp" "$INSTALL_DIR/worker.mjs"
 chmod +x "$INSTALL_DIR/worker.mjs"
 

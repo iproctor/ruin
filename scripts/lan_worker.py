@@ -739,7 +739,7 @@ class WorkerAgent:
             "PROGRESS_TARGET_MODE": str(cfg.get("progress_target_mode", "relative")),
             "XARM_CLOCK_PENALTY": str(cfg.get("xarm_clock_penalty", 0.25)),
             "NON_XARM_FIELD_PENALTY": str(cfg.get("non_xarm_field_penalty", 0.125)),
-            "RUIN_PRESSURE_LAMBDA": str(cfg.get("ruin_pressure_lambda", 0.08)),
+            "RUIN_PRESSURE_LAMBDA": str(cfg.get("ruin_pressure_lambda", 0)),
             "RUIN_PRESSURE_MAX_ROUND": str(cfg.get("ruin_pressure_max_round", 3)),
             "XARM_TARGET_MODE": str(cfg.get("xarm_target_mode", "rank")),
             "WINNER_BONUS_WEIGHT": str(cfg.get("winner_bonus_weight", 0.2)),
