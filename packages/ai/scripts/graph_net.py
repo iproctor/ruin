@@ -25,6 +25,21 @@ import numpy as np
 LEAKY_SLOPE = 0.01
 GRAPH_ACTION_DIM = 541
 
+# The 27 always-impossible self-move diagonal slots (c*10 + 1 + r)*9 + r
+# where source region == destination region.
+SELF_MOVE_DIAG_SLOTS = np.array(
+    [(c * 10 + 1 + r) * 9 + r for c in range(3) for r in range(9)],
+    dtype=np.int64,
+)
+VALID_ACTION_MASK = np.ones(GRAPH_ACTION_DIM, dtype=bool)
+VALID_ACTION_MASK[SELF_MOVE_DIAG_SLOTS] = False
+
+POLICY_PARAM_NAMES = frozenset({
+    "W_res", "b_res", "W_card", "b_card",
+    "W_msrc", "W_mdst", "b_mv", "W_mq", "W_mk", "adj_b",
+    "W_pass", "b_pass",
+})
+
 # Exact 9x9 adjacency matrix from packages/engine/src/constants.ts
 ADJ_LIST = {
     0: [1],             # norrsund
@@ -158,12 +173,13 @@ class GraphRegionNet:
         self.Wv2 = he(d, 1); self.bv2 = np.zeros(1, np.float32)
 
         self._adam = {k: (np.zeros_like(getattr(self, k)), np.zeros_like(getattr(self, k))) for k in self.PARAM_NAMES}
+        self._param_step = {k: 0 for k in self.PARAM_NAMES}
         self._step = 0
 
     def nparams(self) -> int:
         return sum(getattr(self, k).size for k in self.PARAM_NAMES)
 
-    def forward(self, X: np.ndarray) -> tuple[np.ndarray, np.ndarray, dict]:
+    def forward(self, X: np.ndarray, legal_mask: np.ndarray | None = None) -> tuple[np.ndarray, np.ndarray, dict]:
         B = X.shape[0]
         D, DK = self.D, self.DK
         G = X[:, self.gidx]
@@ -220,9 +236,15 @@ class GraphRegionNet:
         pass_l = vp_in @ self.W_pass + self.b_pass
 
         zp = np.concatenate([summon_l.reshape(B, 270), card_l.reshape(B, 270), pass_l], axis=1)
-        zp_s = zp - zp.max(axis=1, keepdims=True)
-        ez = np.exp(zp_s)
-        p = ez / ez.sum(axis=1, keepdims=True)
+        if legal_mask is not None:
+            zp_masked = np.where(legal_mask, zp, -1e9)
+            zp_s = zp_masked - zp_masked.max(axis=1, keepdims=True)
+            ez = np.where(legal_mask, np.exp(zp_s), 0.0)
+            p = ez / np.maximum(ez.sum(axis=1, keepdims=True), 1e-12)
+        else:
+            zp_s = zp - zp.max(axis=1, keepdims=True)
+            ez = np.exp(zp_s)
+            p = ez / ez.sum(axis=1, keepdims=True)
 
         uv1 = vp_in @ self.Wv1 + self.bv1
         zv1, lnv1 = _ln_forward(uv1, self.gv1, self.btv1)
@@ -234,6 +256,7 @@ class GraphRegionNet:
             G=G, R=R, zg=zg, lng=lng, g=g, zr=zr, lnr=lnr,
             mp_caches=mp_caches, h=h, h_max_idx=h_max_idx, vp_in=vp_in,
             mq=mq, mk=mk, zv1=zv1, lnv1=lnv1, av1=av1, v=v, p=p,
+            legal_mask=legal_mask,
         )
         return v, p, cache
 
@@ -246,6 +269,7 @@ class GraphRegionNet:
         l2: float,
         policy_alpha: float,
         sample_weights: np.ndarray | None = None,
+        policy_denom: float | None = None,
     ) -> dict:
         B = len(T_value)
         D, DK = self.D, self.DK
@@ -265,8 +289,13 @@ class GraphRegionNet:
         g_vp_in = guv1 @ self.Wv1.T
 
         gzp = cache["p"] - T_policy
-        gzp[~policy_mask] = 0
-        gzp *= policy_alpha / max(1, int(policy_mask.sum()))
+        legal_mask = cache.get("legal_mask")
+        if legal_mask is not None:
+            gzp = np.where(legal_mask, gzp, 0.0)
+        gzp[~policy_mask] = 0.0
+        n_pol = int(policy_mask.sum())
+        denom = float(policy_denom) if (policy_denom is not None and policy_denom > 0.0) else float(max(1, n_pol))
+        gzp *= policy_alpha / denom
 
         g_sum = gzp[:, :270].reshape(B, 3, 10, 9)
         g_res = g_sum[:, :, 0, :].transpose(0, 2, 1)
@@ -359,10 +388,17 @@ class GraphRegionNet:
         beta2: float = 0.999,
         eps: float = 1e-8,
         weight_decay: float = 0.0,
+        has_policy_grad: bool = True,
     ) -> None:
         self._step += 1
-        lr_t = lr * math.sqrt(1 - beta2 ** self._step) / (1 - beta1 ** self._step)
         for name in self.PARAM_NAMES:
+            # On mini-batches with 0 policy rows, skip updating policy-only
+            # parameters so AdamW doesn't decay them without gradient signal.
+            if not has_policy_grad and name in POLICY_PARAM_NAMES:
+                continue
+            self._param_step[name] += 1
+            t = self._param_step[name]
+            lr_t = lr * math.sqrt(1 - beta2 ** t) / (1 - beta1 ** t)
             g = grads[name]
             m, v = self._adam[name]
             m[:] = beta1 * m + (1 - beta1) * g
@@ -398,6 +434,7 @@ class GraphRegionNet:
         for k, arr in staged.items():
             setattr(self, k, arr)
             self._adam[k] = (np.zeros_like(arr), np.zeros_like(arr))
+            self._param_step[k] = 0
         self._step = 0
         return True
 

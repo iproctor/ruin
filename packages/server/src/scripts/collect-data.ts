@@ -221,6 +221,7 @@ interface Sample {
   p: number;                       // acting power index (0-3) — routes policy targets
   hands: number[][];               // per-power sorted chaos-card indices (for viewpoint alignment)
   visits?: Record<string, number>; // sparse visit counts per canonical action slot
+  legal?: number[];                // sorted unique legal canonical slot indices at root (for masked CE)
   q?: number[];                    // root search value per power (POWERS order)
   meta: SampleMeta;
 }
@@ -614,6 +615,7 @@ function runGame(seed: number): GameResult {
 
     let action: Action;
     let visitsForSample: Record<string, number> | undefined;
+    let legalForSample: number[] | undefined;
     let legalCountForSample = 0;
     let fullSearchForSample = false;
     let rootQForSample: number[] | undefined;
@@ -666,6 +668,20 @@ function runGame(seed: number): GameResult {
             }
           }
           visitsForSample = slotVisits;
+          // Record exact deduplicated sorted legal canonical slots searched at root
+          // so train_mlp.py / graph_net.py can train legal-masked softmax CE.
+          const legalSet = new Set<number>();
+          for (const row of stats.searchDebugRows) {
+            const idx = canonicalActionIndex(row.action, state);
+            if (idx >= 0 && idx < ACTION_DIM) legalSet.add(idx);
+          }
+          for (const k of Object.keys(slotVisits)) {
+            const idx = parseInt(k, 10);
+            if (idx >= 0 && idx < ACTION_DIM) legalSet.add(idx);
+          }
+          if (legalSet.size > 0) {
+            legalForSample = [...legalSet].sort((a, b) => a - b);
+          }
           if (process.env.COLLECT_DEBUG_TARGETS === '1') {
             const raw: Record<string, number> = {};
             for (const { action: a2, visits } of stats.visitCounts) {
@@ -729,6 +745,7 @@ function runGame(seed: number): GameResult {
         },
       };
       if (visitsForSample) sample.visits = visitsForSample;
+      if (legalForSample) sample.legal = legalForSample;
       if (rootQForSample) sample.q = rootQForSample.map(v => Math.round(v * 10000) / 10000);
       if (debugVisitTarget) (sample.meta as unknown as Record<string, unknown>).visitTarget = debugVisitTarget;
       samples.push(sample);
@@ -793,6 +810,7 @@ for (let i = 0; i < gameCount; i++) {
       p: number;
       hands: number[][];
       visits?: Record<string, number>;
+      legal?: number[];
       q?: number[];
       meta: SampleMeta & {
         actionDim: number;
@@ -825,7 +843,10 @@ for (let i = 0; i < gameCount; i++) {
         finalRuinationCount: ruinationCount,
       },
     };
-    if (s.visits && Object.keys(s.visits).length > 0) row.visits = s.visits;
+    if (s.visits && Object.keys(s.visits).length > 0) {
+      row.visits = s.visits;
+      if (s.legal && s.legal.length > 0) row.legal = s.legal;
+    }
     if (s.q) row.q = s.q;
     fs.writeSync(out, JSON.stringify(row) + '\n');
   }

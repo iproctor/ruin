@@ -136,7 +136,7 @@ def load_jsonl(
 
     Returns (X, T, P, has_policy, power_idx, game_id, resolved_action_dim).
     """
-    xs, ts, visits_list, pwr, gid = [], [], [], [], []
+    xs, ts, visits_list, legal_list, pwr, gid = [], [], [], [], [], []
     max_dim = 0
     detected_action_dim = action_dim
     max_visit_slot = -1
@@ -187,6 +187,7 @@ def load_jsonl(
                     if si > max_visit_slot:
                         max_visit_slot = si
             visits_list.append(visits)
+            legal_list.append(obj.get("legal"))
             pwr.append(row_p)
             seed = meta.get("seed")
             gid.append(int(seed) if seed is not None else -(len(gid) + 1))
@@ -201,7 +202,14 @@ def load_jsonl(
             print(f"[viewpoint] zeroed opponent hand on {legacy_zeroed}/{len(xs)} legacy rows (no 'hands' field)")
 
     ps, mask = [], []
-    for visits in visits_list:
+    L_mask = np.ones((len(xs), detected_action_dim), dtype=bool)
+    # Mask the 27 always-impossible self-move diagonal slots (s == r) on every
+    # 541-slot row, including legacy rows that predate per-row `legal` masks.
+    if detected_action_dim == 541:
+        diag_slots = [(c * 10 + 1 + r) * 9 + r for c in range(3) for r in range(9)]
+        L_mask[:, diag_slots] = False
+    explicit_legal_rows = 0
+    for row_i, (visits, legal) in enumerate(zip(visits_list, legal_list)):
         policy = np.zeros(detected_action_dim, dtype=np.float32)
         has = False
         if visits:
@@ -212,8 +220,24 @@ def load_jsonl(
                     if 0 <= idx < detected_action_dim:
                         policy[idx] = count / total
                 has = True
+        if has and isinstance(legal, list) and len(legal) > 0:
+            row_mask = np.zeros(detected_action_dim, dtype=bool)
+            for si in legal:
+                if 0 <= si < detected_action_dim:
+                    row_mask[si] = True
+            # Guarantee every positive-target slot is unmasked (numerical safety).
+            row_mask |= (policy > 0)
+            if row_mask.any():
+                L_mask[row_i] = row_mask
+                explicit_legal_rows += 1
+        elif has:
+            # Legacy row: guarantee positive-target slots stay unmasked.
+            L_mask[row_i] |= (policy > 0)
         ps.append(policy)
         mask.append(has)
+
+    n_pol_loaded = sum(1 for m in mask if m)
+    print(f"[legal-mask] {explicit_legal_rows}/{n_pol_loaded} policy rows have explicit legal masks (27 s==r diagonals masked globally)")
 
     # Right-pad with zeros to max_dim.
     n_short = sum(1 for x in xs if len(x) < max_dim)
@@ -228,7 +252,7 @@ def load_jsonl(
     M = np.array(mask, dtype=bool)
     PI = np.array(pwr, dtype=np.int32)
     G = np.array(gid, dtype=np.int64)
-    return X, T, P, M, PI, G, detected_action_dim
+    return X, T, P, M, L_mask, PI, G, detected_action_dim
 
 
 def flush_denormals(model) -> int:
@@ -328,7 +352,7 @@ class DualHeadMLP:
             return np.where(z > 0, 1.0, LEAKY_RELU_SLOPE).astype(np.float32)
         return (z > 0).astype(np.float32)
 
-    def forward(self, X: np.ndarray) -> tuple[np.ndarray, np.ndarray, dict]:
+    def forward(self, X: np.ndarray, legal_mask: 'np.ndarray | None' = None) -> tuple[np.ndarray, np.ndarray, dict]:
         z1 = X @ self.W1 + self.b1
         a1 = self._act(z1)
         z2 = a1 @ self.W2 + self.b2
@@ -374,14 +398,21 @@ class DualHeadMLP:
             return v_probs, p_probs, cache
         else:
             zp = policy_in_act @ self.Wp + self.bp
-            zp_shift = zp - zp.max(axis=1, keepdims=True)
-            ezp = np.exp(zp_shift)
-            p_probs = ezp / ezp.sum(axis=1, keepdims=True)
+            if legal_mask is not None:
+                zp_m = np.where(legal_mask, zp, -1e9)
+                zp_shift = zp_m - zp_m.max(axis=1, keepdims=True)
+                ezp = np.where(legal_mask, np.exp(zp_shift), 0.0)
+                p_probs = ezp / np.maximum(ezp.sum(axis=1, keepdims=True), 1e-12)
+            else:
+                zp_shift = zp - zp.max(axis=1, keepdims=True)
+                ezp = np.exp(zp_shift)
+                p_probs = ezp / ezp.sum(axis=1, keepdims=True)
 
             cache = {
                 "X": X, "z1": z1, "a1": a1, "z2": z2, "a2": a2,
                 "zph": zph, "aph": aph,
                 "v_probs": v_probs, "p_probs": p_probs,
+                "legal_mask": legal_mask,
             }
             return v_probs, p_probs, cache
 
@@ -396,6 +427,7 @@ class DualHeadMLP:
         sample_weights: 'np.ndarray | None' = None,
         power_idx: 'np.ndarray | None' = None,
         extra_grad_a2: 'np.ndarray | None' = None,
+        policy_denom: 'float | None' = None,
     ) -> dict:
         n = T_value.shape[0]
         v_probs = cache["v_probs"]
@@ -432,9 +464,13 @@ class DualHeadMLP:
         else:
             p_probs = cache["p_probs"]
             grad_zp = (p_probs - T_policy)
+            lm = cache.get("legal_mask")
+            if lm is not None:
+                grad_zp = np.where(lm, grad_zp, 0.0)
             grad_zp[~policy_mask] = 0
             n_policy = max(1, int(policy_mask.sum()))
-            grad_zp = grad_zp * (policy_alpha / n_policy)
+            denom = float(policy_denom) if (policy_denom is not None and policy_denom > 0.0) else float(n_policy)
+            grad_zp = grad_zp * (policy_alpha / denom)
             grads["Wp"] = policy_in_act.T @ grad_zp + l2 * self.Wp
             grads["bp"] = grad_zp.sum(axis=0)
             grad_policy_in = grad_zp @ self.Wp.T
@@ -473,10 +509,12 @@ class DualHeadMLP:
 
     def adam_step(self, grads: dict, lr: float,
                   beta1: float = 0.9, beta2: float = 0.999, eps: float = 1e-8,
-                  weight_decay: float = 0.0) -> None:
+                  weight_decay: float = 0.0, has_policy_grad: bool = True) -> None:
         self._step += 1
         lr_t = lr * math.sqrt(1 - beta2 ** self._step) / (1 - beta1 ** self._step)
         for name, g in grads.items():
+            if not has_policy_grad and name in ("Wp", "bp", "Wph", "bph"):
+                continue
             m, v = self._adam[name]
             m[:] = beta1 * m + (1 - beta1) * g
             v[:] = beta2 * v + (1 - beta2) * (g * g)
@@ -623,7 +661,7 @@ def main() -> int:
 
     _t_load = time.time()
     target_pi = POWER_NAMES.index(args.power) if args.power else -1
-    X, T_value, T_policy, has_policy, power_idx, game_id, action_dim = load_jsonl(
+    X, T_value, T_policy, has_policy, legal_mask, power_idx, game_id, action_dim = load_jsonl(
         args.in_path, args.q_blend, target_power_idx=target_pi, action_dim=args.action_dim,
     )
     n, d = X.shape
@@ -646,7 +684,7 @@ def main() -> int:
 
     rng = np.random.default_rng(args.seed)
     perm = rng.permutation(n)
-    X = X[perm]; T_value = T_value[perm]; T_policy = T_policy[perm]; has_policy = has_policy[perm]; power_idx = power_idx[perm]; game_id = game_id[perm]
+    X = X[perm]; T_value = T_value[perm]; T_policy = T_policy[perm]; has_policy = has_policy[perm]; legal_mask = legal_mask[perm]; power_idx = power_idx[perm]; game_id = game_id[perm]
     if args.overfit_batch > 0:
         # Sanity-check mode: take a tiny slice, use it as both train and val.
         # A small net should be able to memorize this batch in a few hundred
@@ -661,11 +699,11 @@ def main() -> int:
         else:
             keep = np.arange(ob)
         X = X[keep]; T_value = T_value[keep]; T_policy = T_policy[keep]
-        has_policy = has_policy[keep]; power_idx = power_idx[keep]
+        has_policy = has_policy[keep]; legal_mask = legal_mask[keep]; power_idx = power_idx[keep]
         n = ob
         n_val = ob
-        X_val, Tv_val, Tp_val, hp_val, pi_val = X, T_value, T_policy, has_policy, power_idx
-        X_tr,  Tv_tr,  Tp_tr,  hp_tr,  pi_tr  = X, T_value, T_policy, has_policy, power_idx
+        X_val, Tv_val, Tp_val, hp_val, L_val, pi_val = X, T_value, T_policy, has_policy, legal_mask, power_idx
+        X_tr,  Tv_tr,  Tp_tr,  hp_tr,  L_tr,  pi_tr  = X, T_value, T_policy, has_policy, legal_mask, power_idx
         print(f"[overfit-batch] using {ob} samples as both train and val "
               f"(has_policy: {int(has_policy.sum())}/{ob})")
     else:
@@ -699,11 +737,11 @@ def main() -> int:
         # (e.g. sample_weights) stays valid.
         reorder = np.concatenate([np.where(val_mask)[0], np.where(~val_mask)[0]])
         X = X[reorder]; T_value = T_value[reorder]; T_policy = T_policy[reorder]
-        has_policy = has_policy[reorder]; power_idx = power_idx[reorder]; game_id = game_id[reorder]
+        has_policy = has_policy[reorder]; legal_mask = legal_mask[reorder]; power_idx = power_idx[reorder]; game_id = game_id[reorder]
         n_val = int(val_mask.sum())
         print(f"[split] game-level (hash-holdout): {k}/{len(uniq)} games -> {n_val} val rows (row target {target_val})")
-        X_val,  Tv_val, Tp_val, hp_val, pi_val = X[:n_val], T_value[:n_val], T_policy[:n_val], has_policy[:n_val], power_idx[:n_val]
-        X_tr,   Tv_tr,  Tp_tr,  hp_tr,  pi_tr  = X[n_val:], T_value[n_val:], T_policy[n_val:], has_policy[n_val:], power_idx[n_val:]
+        X_val,  Tv_val, Tp_val, hp_val, L_val, pi_val = X[:n_val], T_value[:n_val], T_policy[:n_val], has_policy[:n_val], legal_mask[:n_val], power_idx[:n_val]
+        X_tr,   Tv_tr,  Tp_tr,  hp_tr,  L_tr,  pi_tr  = X[n_val:], T_value[n_val:], T_policy[n_val:], has_policy[n_val:], legal_mask[n_val:], power_idx[n_val:]
     # ── Inverse-frequency reweighting ──────────────────────────────────────────
     # Break the self-reinforcing loop: if xarm wins 80% of games, xarm-win
     # samples dominate the gradient and the model learns "predict xarm" instead
@@ -893,7 +931,7 @@ def main() -> int:
     # Evaluate epoch 0 (warm-start baseline) before any gradient step so we
     # never save a warm-start update that degraded held-out validation loss.
     if warm_loaded and args.overfit_batch == 0 and len(Tv_val) > 0:
-        v0, p0, _ = model.forward(X_val)
+        v0, p0, _ = model.forward(X_val, legal_mask=L_val)
         v0_loss = soft_cross_entropy(v0, Tv_val)
         p0_loss = policy_cross_entropy(p0, Tp_val, hp_val)
         best_val = v0_loss + args.policy_alpha * p0_loss
@@ -907,6 +945,7 @@ def main() -> int:
         nonpol_tr_idx = np.where(~hp_tr)[0]
         n_nonpol_keep = max(1, int(round(len(nonpol_tr_idx) * args.value_subsample))) if len(nonpol_tr_idx) > 0 else 0
         n_ep_rows = len(pol_tr_idx) + n_nonpol_keep
+        avg_pol_frac = max(0.05, len(pol_tr_idx) / max(1, n_ep_rows))
         print(
             f"[value-subsample] keeping 100% policy ({len(pol_tr_idx)}) + "
             f"{args.value_subsample*100:.0f}% non-policy ({n_nonpol_keep}/{len(nonpol_tr_idx)}) "
@@ -914,6 +953,7 @@ def main() -> int:
         )
     else:
         n_ep_rows = n_tr
+        avg_pol_frac = max(0.05, float(hp_tr.mean())) if n_tr > 0 else 1.0
 
     total_steps = max(1, args.epochs * math.ceil(n_ep_rows / args.batch))
     step_num = 0
@@ -927,9 +967,10 @@ def main() -> int:
             rng.shuffle(idx)
         else:
             idx = rng.permutation(n_tr)
-        X_s = X_tr[idx]; Tv_s = Tv_tr[idx]; Tp_s = Tp_tr[idx]; hp_s = hp_tr[idx]; sw_s = sw_tr[idx]; pi_s = pi_tr[idx]
+        X_s = X_tr[idx]; Tv_s = Tv_tr[idx]; Tp_s = Tp_tr[idx]; hp_s = hp_tr[idx]; L_s = L_tr[idx]; sw_s = sw_tr[idx]; pi_s = pi_tr[idx]
         epoch_v_loss = 0.0
         epoch_p_loss = 0.0
+        epoch_p_batches = 0
         n_batches = 0
         t0 = time.time()
         for i in range(0, len(idx), args.batch):
@@ -937,12 +978,19 @@ def main() -> int:
             tvb = Tv_s[i:i + args.batch]
             tpb = Tp_s[i:i + args.batch]
             hpb = hp_s[i:i + args.batch]
+            lb = L_s[i:i + args.batch]
             wb = sw_s[i:i + args.batch]
             pib = pi_s[i:i + args.batch]
-            v_probs, p_probs, cache = model.forward(xb)
+            v_probs, p_probs, cache = model.forward(xb, legal_mask=lb)
             epoch_v_loss += soft_cross_entropy(v_probs, tvb)
-            epoch_p_loss += policy_cross_entropy(p_probs, tpb, hpb)
-            grads = model.backward(cache, tvb, tpb, hpb, coupled_l2, args.policy_alpha, wb)
+            n_pb = int(hpb.sum())
+            if n_pb > 0:
+                epoch_p_loss += policy_cross_entropy(p_probs, tpb, hpb)
+                epoch_p_batches += 1
+            # Fixed-denominator policy scaling eliminates batch-to-batch variance
+            # spikes when a mini-batch happens to contain only a few policy rows.
+            pol_denom = max(1.0, len(xb) * avg_pol_frac)
+            grads = model.backward(cache, tvb, tpb, hpb, coupled_l2, args.policy_alpha, wb, policy_denom=pol_denom)
             step_num += 1
             eff_lr = args.lr
             if args.warmup_steps > 0 and step_num <= args.warmup_steps:
@@ -950,12 +998,12 @@ def main() -> int:
             elif args.lr_schedule == "cosine":
                 prog = (step_num - args.warmup_steps) / max(1, total_steps - args.warmup_steps)
                 eff_lr = args.lr * 0.5 * (1.0 + math.cos(math.pi * min(1.0, max(0.0, prog))))
-            model.adam_step(grads, eff_lr, weight_decay=decoupled_wd)
+            model.adam_step(grads, eff_lr, weight_decay=decoupled_wd, has_policy_grad=(n_pb > 0))
             n_batches += 1
 
         train_v = epoch_v_loss / max(n_batches, 1)
-        train_p = epoch_p_loss / max(n_batches, 1)
-        v_probs_val, p_probs_val, _ = model.forward(X_val)
+        train_p = epoch_p_loss / max(epoch_p_batches, 1)
+        v_probs_val, p_probs_val, _ = model.forward(X_val, legal_mask=L_val)
         val_v = soft_cross_entropy(v_probs_val, Tv_val)
         val_p = policy_cross_entropy(p_probs_val, Tp_val, hp_val)
         val_agree = argmax_agreement(v_probs_val, Tv_val)
