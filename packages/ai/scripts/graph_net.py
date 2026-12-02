@@ -383,6 +383,7 @@ class GraphRegionNet:
         if int(obj.get("D", -1)) != self.D or int(obj.get("DK", -1)) != self.DK:
             return False
         w = obj.get("weights") or {}
+        staged: dict[str, np.ndarray] = {}
         for k in self.PARAM_NAMES:
             if k not in w:
                 return False
@@ -393,9 +394,9 @@ class GraphRegionNet:
                 arr = np.vstack([arr, pad])
             if arr.shape != cur.shape:
                 return False
+            staged[k] = arr
+        for k, arr in staged.items():
             setattr(self, k, arr)
-        for k in self.PARAM_NAMES:
-            arr = getattr(self, k)
             self._adam[k] = (np.zeros_like(arr), np.zeros_like(arr))
         self._step = 0
         return True

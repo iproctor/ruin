@@ -528,8 +528,6 @@ EXPORT float graph_region_forward(void* handle, const float* input, int input_le
   float res3[3];
   float card30[30];
   const float zero3[3] = {0.0f, 0.0f, 0.0f};
-  float zero3dk[128];
-  if (3 * DK <= 128) memset(zero3dk, 0, sizeof(float) * (size_t)(3 * DK));
 
   for (int r = 0; r < 9; r++) {
     const float* hr = h + (size_t)r * D;

@@ -240,16 +240,29 @@ function optimisticDac(
   regionFigs: Record<string, FollowerInstance[]>,
 ): number {
   let count = state.powers[power]?.dialCounters ?? 0;
+  // Once in end/completed phase, all DACs for this round are already tallied.
+  if (state.phase === 'end' || state.phase === 'completed') return count;
+  // Xarm earns DACs only during battle; once in corruption phase battle is over.
+  if (power === 'xarm' && state.phase === 'corruption') return count;
+
   const xarmHasHeartseekers = state.powers['xarm']?.upgradesInPlay.includes('xarm_heartseekers_up') ?? false;
   const lashaRavers = state.powers['lasha']?.upgradesInPlay.includes('lasha_ravers_up') ?? false;
+  const diplomacyActive = isWorldCardActive(state, 'mittelreich_diplomacy');
+  const battleIdx = state.phase === 'battle' && state.battleState ? state.battleState.currentRegionIndex : -1;
+  const alreadyDac = state.powers[power]?.dacRegionsThisPhase ?? [];
 
-  for (const r of REGION_ORDER) {
+  for (let ri = 0; ri < REGION_ORDER.length; ri++) {
+    const r = REGION_ORDER[ri]!;
     const region = state.regions[r];
-    if (!region || region.ruinationCardIndex !== null) continue;
+    if (!region) continue;
     const changer = region.chaosCards.some(c => c?.cardId === 'tenzen_changer_of_fate');
 
     if (power === 'xarm') {
-      // Xarm: has attack dice AND enemies → assume a kill
+      // Battle DOES happen in ruined regions, so do not skip ruined regions for Xarm.
+      if (battleIdx > ri) continue;
+      if (state.phase === 'battle' && alreadyDac.includes(r)) continue;
+      if (diplomacyActive && region.tokens.includes('event')) continue;
+      // Xarm: has attack dice AND killable (unprotected) enemies → assume a kill
       const ecstasy = !changer && region.chaosCards.some(c => c?.cardId === 'lasha_ecstasy');
       if (ecstasy) continue;
       const hasWarFrenzy = !changer && region.chaosCards.some(c => c?.cardId === 'xarm_war_frenzy');
@@ -261,8 +274,10 @@ function optimisticDac(
         else if (f.class === 'cultist' && xarmHasHeartseekers) attack++;
       }
       if (hasWarFrenzy) attack += 2;
-      if (attack > 0 && figs.some(f => !f.tipped && (f.controlledBy ?? f.power) !== 'xarm')) count++;
+      if (attack > 0 && figs.some(f => !f.tipped && !f.protected && (f.controlledBy ?? f.power) !== 'xarm')) count++;
     } else {
+      if (region.ruinationCardIndex !== null) continue;
+      if (state.phase === 'corruption' && alreadyDac.includes(r)) continue;
       // Gormen/Tenzen/Lasha: ≥2 corruption tokens placed (assume cultists survive)
       const warCry = region.chaosCards.some(c => c?.cardId === 'xarm_war_cry');
       if (warCry && !changer) continue;
@@ -324,23 +339,35 @@ function expectedDac(
 ): number {
   const HIT_RATE = 0.6;
   let count = state.powers[power]?.dialCounters ?? 0;
+  if (state.phase === 'end' || state.phase === 'completed') return count;
+  if (power === 'xarm' && state.phase === 'corruption') return count;
+
   const xarmHasHeartseekers = state.powers['xarm']?.upgradesInPlay.includes('xarm_heartseekers_up') ?? false;
   const lashaRavers = state.powers['lasha']?.upgradesInPlay.includes('lasha_ravers_up') ?? false;
   const chokepointActive = isWorldCardActive(state, 'the_chokepoint');
+  const diplomacyActive = isWorldCardActive(state, 'mittelreich_diplomacy');
+  const battleIdx = state.phase === 'battle' && state.battleState ? state.battleState.currentRegionIndex : -1;
+  const alreadyDac = state.powers[power]?.dacRegionsThisPhase ?? [];
 
-  for (const r of REGION_ORDER) {
+  for (let ri = 0; ri < REGION_ORDER.length; ri++) {
+    const r = REGION_ORDER[ri]!;
     const region = state.regions[r];
-    if (!region || region.ruinationCardIndex !== null) continue;
+    if (!region) continue;
     const changer = region.chaosCards.some(c => c?.cardId === 'tenzen_changer_of_fate');
     const ecstasy = !changer && region.chaosCards.some(c => c?.cardId === 'lasha_ecstasy');
+    const noBattle = ecstasy || (diplomacyActive && region.tokens.includes('event'));
     const figs = regionFigs[r]!;
     const chokepoint = chokepointActive && region.tokens.includes('event');
     const pestilentTouch = !changer && region.chaosCards.some(c => c?.cardId === 'gormen_pestilent_touch');
     const rainOfBile = !changer && region.chaosCards.some(c => c?.cardId === 'gormen_rain_of_bile');
+    const hasWarFrenzy = !changer && region.chaosCards.some(c => c?.cardId === 'xarm_war_frenzy');
+    const hasBloodyRebirth = !changer && region.chaosCards.some(c => c?.cardId === 'xarm_bloody_rebirth');
 
     if (power === 'xarm') {
-      if (ecstasy) continue;
-      const hasWarFrenzy = !changer && region.chaosCards.some(c => c?.cardId === 'xarm_war_frenzy');
+      // Battle DOES happen in ruined regions, so do not skip ruined regions for Xarm.
+      if (battleIdx > ri) continue;
+      if (state.phase === 'battle' && alreadyDac.includes(r)) continue;
+      if (noBattle) continue;
       let xarmDice = 0;
       let minEnemyDef = Infinity;
       for (const f of figs) {
@@ -364,26 +391,32 @@ function expectedDac(
             UPGRADE_BY_ID[u]?.upgradeType === f.class
           );
           let d = isUpgraded ? fdef.upgraded.defense : fdef.base.defense;
-          if (rainOfBile && owner === 'gormen') d += 1;
-          if (pestilentTouch && owner !== 'gormen') d = Math.max(1, d - 1);
+          if (rainOfBile && controller === 'gormen') d += 1;
+          if (pestilentTouch && controller !== 'gormen') d = Math.max(1, d - 1);
+          if (f.warFrenzyHits > 0) d = Math.max(1, d - f.warFrenzyHits);
           if (d < minEnemyDef) minEnemyDef = d;
         }
       }
       // Chokepoint caps the normal-battle die count at 1 per power.
       if (chokepoint) xarmDice = Math.min(xarmDice, 1);
+      // Bloody Rebirth grants a second normal battle round.
+      if (hasBloodyRebirth) xarmDice *= 2;
       // War Frenzy adds 2 dice on top — not gated by chokepoint per engine.
       if (hasWarFrenzy) xarmDice += 2;
       if (xarmDice === 0 || minEnemyDef === Infinity) continue;
       if (xarmDice * HIT_RATE >= minEnemyDef) count++;
     } else {
+      if (region.ruinationCardIndex !== null) continue;
+      if (state.phase === 'corruption' && alreadyDac.includes(r)) continue;
       const warCry = !changer && region.chaosCards.some(c => c?.cardId === 'xarm_war_cry');
       if (warCry) continue;
 
       let myCorruptionFigs = 0;
-      let unprotectedCorruptionFigs = 0;
+      const unprotectedDefs: number[] = [];
       // Per-opponent dice are capped at 1 each under Chokepoint, so accumulate
       // per-opp totals and apply Math.min(opp, 1) before summing.
       const oppDicePerPower: Record<Power, number> = { xarm: 0, gormen: 0, tenzen: 0, lasha: 0 };
+      const battleAlreadyDoneHere = state.phase === 'corruption' || (battleIdx > ri);
       for (const f of figs) {
         if (f.tipped) continue;
         const controller = f.controlledBy ?? f.power;
@@ -392,9 +425,19 @@ function expectedDac(
             (power === 'lasha' && lashaRavers && f.class === 'warrior' && f.power === 'lasha');
           if (isCorruptionLayer) {
             myCorruptionFigs++;
-            if (!f.protected) unprotectedCorruptionFigs++;
+            if (!f.protected) {
+              const owner = f.power as Power;
+              const fdef = FOLLOWERS[owner]![f.class]!;
+              const isUpgraded = state.powers[owner]!.upgradesInPlay.some(u =>
+                UPGRADE_BY_ID[u]?.upgradeType === f.class
+              );
+              let d = isUpgraded ? fdef.upgraded.defense : fdef.base.defense;
+              if (rainOfBile && controller === 'gormen') d += 1;
+              if (pestilentTouch && controller !== 'gormen') d = Math.max(1, d - 1);
+              unprotectedDefs.push(d);
+            }
           }
-        } else if (!ecstasy) {
+        } else if (!noBattle && !battleAlreadyDoneHere) {
           const owner = f.power as Power;
           const fdef = FOLLOWERS[owner]![f.class]!;
           const isUpgraded = state.powers[owner]!.upgradesInPlay.some(u =>
@@ -406,14 +449,31 @@ function expectedDac(
       if (myCorruptionFigs === 0) continue;
 
       let oppDice = 0;
-      for (const opp of POWERS) {
-        if (opp === power) continue;
-        const d = oppDicePerPower[opp];
-        oppDice += chokepoint ? Math.min(d, 1) : d;
+      if (!noBattle && !battleAlreadyDoneHere) {
+        for (const opp of POWERS) {
+          if (opp === power) continue;
+          const d = oppDicePerPower[opp];
+          oppDice += chokepoint ? Math.min(d, 1) : d;
+        }
+        if (hasBloodyRebirth) oppDice *= 2;
+        if (hasWarFrenzy) oppDice += 2;
       }
 
-      // Expected kills can only land on unprotected figures.
-      const killsLanding = Math.min(unprotectedCorruptionFigs, oppDice * HIT_RATE);
+      // Spend expected opponent hits against unprotected figures' actual effective
+      // defense (cheapest first) rather than assuming every cultist has def = 1.
+      unprotectedDefs.sort((a, b) => a - b);
+      let remHits = oppDice * HIT_RATE;
+      let killsLanding = 0;
+      for (const d of unprotectedDefs) {
+        if (remHits <= 0) break;
+        if (remHits >= d) {
+          killsLanding += 1;
+          remHits -= d;
+        } else {
+          killsLanding += remHits / d;
+          remHits = 0;
+        }
+      }
       const survivors = myCorruptionFigs - killsLanding;
 
       const shimmer = !changer && region.chaosCards.some(c => c?.cardId === 'tenzen_shimmer');
@@ -552,10 +612,11 @@ export function extractFeatures(state: GameState, viewpoint: Power): Float32Arra
     const region = state.regions[r];
     if (!region) { i += PER_REGION; continue; }
 
-    // Use the LIVE resistance, not the stale field — this reflects pandemic,
-    // ratmen tokens, raise_the_militia, etc.
+    // Use the LIVE resistance and LIVE conquestValue (baseValue + noble count),
+    // not the stale static fields.
     out[i++] = Math.min(getRegionResistance(state, r) / 10, 1);
-    out[i++] = Math.min(region.conquestValue / 8, 1);
+    const liveConquestValue = region.baseValue + region.tokens.filter(t => t === 'noble').length;
+    out[i++] = Math.min(liveConquestValue / 8, 1);
     out[i++] = region.populous ? 1 : 0;
     out[i++] = region.ruinationCardIndex !== null ? 1 : 0;
     out[i++] = region.ruinationCardIndex !== null ? region.ruinationCardIndex / 5 : 0;
@@ -738,14 +799,26 @@ export function extractFeatures(state: GameState, viewpoint: Power): Float32Arra
     const region = state.regions[r];
     if (!region || region.ruinationCardIndex !== null) { out[i++] = 0; continue; }
     const changer = region.chaosCards.some(c => c?.cardId === 'tenzen_changer_of_fate');
-    const warCry = region.chaosCards.some(c => c?.cardId === 'xarm_war_cry');
-    if (warCry && !changer) { out[i++] = 0; continue; }
+    const warCry = !changer && region.chaosCards.some(c => c?.cardId === 'xarm_war_cry');
+    // Note: War Cry blocks NEW corruption placement (potentialPerRegion[ri] is
+    // already 0), NOT ruination itself if existing tokens + stones >= 12.
+    let cardBonusCorr = 0;
+    if (!changer && !warCry) {
+      const perfumeCopies = region.chaosCards.filter(c => c?.cardId === 'gormen_deaths_perfume').length;
+      if (perfumeCopies > 0 && getRegionDomination(state, r).leader === 'gormen') {
+        cardBonusCorr += 2 * perfumeCopies;
+      }
+      if (region.chaosCards.some(c => c?.cardId === 'gormen_vile_consumption')) {
+        const gormenFigs = regionFigs[r]!.filter(f => !f.tipped && (f.controlledBy ?? f.power) === 'gormen').length;
+        cardBonusCorr += Math.floor(gormenFigs / 2);
+      }
+    }
     const corrTokens = Object.values(region.corruptionTokens).reduce((a, b) => a + b, 0);
     const chaosStones = region.tokens.filter(t => t === 'chaos_stone').length;
     const fatespinnerBonus =
       (state.powers['tenzen']?.upgradesInPlay.includes('tenzen_fatespinner_up') ?? false) &&
       regionFigs[r]!.some(f => f.class === 'incarnation' && f.power === 'tenzen' && !f.tipped) ? 2 : 0;
-    out[i++] = (corrTokens + chaosStones + fatespinnerBonus + potentialPerRegion[ri]!) >= 12 ? 1 : 0;
+    out[i++] = (corrTokens + chaosStones + fatespinnerBonus + potentialPerRegion[ri]! + cardBonusCorr) >= 12 ? 1 : 0;
   }
 
   // ── Per-region domination leader (one-hot: 4 powers + 1 "tied/none") ────

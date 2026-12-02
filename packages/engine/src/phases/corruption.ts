@@ -7,6 +7,7 @@ import {
 import {
   isWorldCardActive, isRuined, countToken,
   magicSymbolCount, totalCorruption, followersInRegion, fatespinnerStoneBonus,
+  countRegionCard,
 } from '../helpers.js';
 import { GameLog } from '../gameLog.js';
 
@@ -74,10 +75,15 @@ export function previewDialAdvancementEarners(
 
     let tokens = corruptionTokensToPlace(state, regionId, power, changerOfFateActive);
 
-    if (power === 'gormen' && !changerOfFateActive &&
-        regionCardActive(state, regionId, 'gormen_vile_consumption')) {
-      const gormenFigures = followersInRegion(state, regionId).filter(f => f.power === 'gormen').length;
-      tokens += Math.floor(gormenFigures / 2);
+    if (power === 'gormen' && !changerOfFateActive) {
+      const perfumeCopies = countRegionCard(state, regionId, 'gormen_deaths_perfume');
+      if (perfumeCopies > 0 && getRegionDomination(state, regionId).leader === 'gormen') {
+        tokens += 2 * perfumeCopies;
+      }
+      if (regionCardActive(state, regionId, 'gormen_vile_consumption')) {
+        const gormenFigures = followersInRegion(state, regionId, 'gormen').length;
+        tokens += Math.floor(gormenFigures / 2);
+      }
     }
 
     if (tokens < 2) continue;
@@ -115,6 +121,7 @@ export function getRegionDomination(
   // that might not be in activePowers (e.g. figures from card effects)
   const powersToCheck = new Set<Power>(state.activePowers);
   for (const f of followersInRegion(state, regionId)) {
+    if (f.tipped) continue;
     const p = (f.controlledBy ?? f.power) as Power;
     if (state.powers[p]) powersToCheck.add(p);
   }
@@ -150,11 +157,20 @@ export function resolveCorruptionPhase(
     corruptionSnapshot[regionId] = { ...s.regions[regionId]!.corruptionTokens };
   }
 
+  // Track total corruption placed per (region, power) across the entire
+  // Corruption Phase (Death's Perfume in Domination + cultist placement +
+  // Vile Consumption) so DAC thresholds ("place 2+ corruption tokens in the
+  // same phase") credit all Corruption-Phase sources accurately once.
+  const placedInPhase: Record<string, Record<Power, number>> = {};
+  for (const regionId of REGION_ORDER) {
+    placedInPhase[regionId] = { xarm: 0, gormen: 0, tenzen: 0, lasha: 0 };
+  }
+
   // Step 1: Domination
-  ({ state: s } = resolveDomination(s, log));
+  ({ state: s } = resolveDomination(s, log, placedInPhase));
 
   // Step 2: Corruption placement + ruination checks
-  ({ state: s } = resolveCorruption(s, log, corruptionSnapshot));
+  ({ state: s } = resolveCorruption(s, log, corruptionSnapshot, placedInPhase));
 
   s = { ...s, phase: 'end', pendingAction: null };
   return { state: s, log };
@@ -165,6 +181,7 @@ export function resolveCorruptionPhase(
 function resolveDomination(
   state: GameState,
   log: GameLog,
+  placedInPhase: Record<string, Record<Power, number>>,
 ): { state: GameState; log: GameLog } {
   let s = state;
 
@@ -206,9 +223,11 @@ function resolveDomination(
       // round" suppresses the placement, unless Changer of Fate has already
       // cancelled War Cry's text.
       const warCryActive = !changerOfFateActive && regionCardActive(s, regionId, 'xarm_war_cry');
-      if (!changerOfFateActive && !warCryActive && winner === 'gormen' &&
-          regionCardActive(s, regionId, 'gormen_deaths_perfume')) {
-        s = log.apply(s, { type: 'deaths_perfume', regionId, tokens: 2 });
+      const perfumeCopies = countRegionCard(s, regionId, 'gormen_deaths_perfume');
+      if (!warCryActive && winner === 'gormen' && perfumeCopies > 0) {
+        const perfumeTokens = 2 * perfumeCopies;
+        s = log.apply(s, { type: 'deaths_perfume', regionId, tokens: perfumeTokens });
+        placedInPhase[regionId]!['gormen'] += perfumeTokens;
       }
     } else {
       log.emit({ type: 'domination_failed', regionId, power: winner, value: maxDom, resistance });
@@ -239,59 +258,61 @@ function calcDomination(
     }
   }
 
-  // Figure count
-  const figures = followersInRegion(state, regionId, power);
-
-  if (hollowPact && power !== 'lasha') {
-    // Hollow Pact: enemies contribute 0 figures
-    return cardCostSum; // only card costs, no figure contribution
-  }
+  // Figure count (exclude tipped figures so mid-battle queries don't count dead figures)
+  const figures = followersInRegion(state, regionId, power).filter(f => !f.tipped);
 
   let figureValue: number;
 
-  // Xarm Altar: use sum of attack values instead of count
-  const altarActive = !changerOfFateActive && regionCardActive(state, regionId, 'xarm_the_red_throne');
-  if (altarActive && power === 'xarm') {
-    figureValue = figures.reduce((sum, f) => {
-      const def = FOLLOWERS[f.power as Power]![f.class]!;
-      const isUpgraded = state.powers[f.power as Power]!.upgradesInPlay.some(u =>
-        u && UPGRADES.find(up => up.id === u)?.upgradeType === f.class
-      );
-      // Heartgrinder upgrade: counts as 4 for domination (= attack 4)
-      const atk = isUpgraded ? def.upgraded.attack : def.base.attack;
-      return sum + atk;
-    }, 0);
+  if (hollowPact && power !== 'lasha') {
+    // Hollow Pact: enemies' figures contribute 0 domination (card costs & card bonuses still apply)
+    figureValue = 0;
   } else {
-    figureValue = figures.length;
+    // Xarm Altar: use sum of attack values instead of count
+    const altarActive = !changerOfFateActive && regionCardActive(state, regionId, 'xarm_the_red_throne');
+    if (altarActive && power === 'xarm') {
+      figureValue = figures.reduce((sum, f) => {
+        const def = FOLLOWERS[f.power as Power]![f.class]!;
+        const isUpgraded = state.powers[f.power as Power]!.upgradesInPlay.some(u =>
+          u && UPGRADES.find(up => up.id === u)?.upgradeType === f.class
+        );
+        // Heartgrinder upgrade: counts as 4 for domination (= attack 4)
+        const atk = isUpgraded ? def.upgraded.attack : def.base.attack;
+        return sum + atk;
+      }, 0);
+    } else {
+      figureValue = figures.length;
 
-    // Gormen Plaguebringers upgrade: each warrior counts as 2
-    if (power === 'gormen' && state.powers['gormen']!.upgradesInPlay.includes('gormen_plaguebringers_up')) {
-      const warriors = figures.filter(f => f.class === 'warrior' && f.power === 'gormen').length;
-      const nonWarriors = figures.filter(f => !(f.class === 'warrior' && f.power === 'gormen')).length;
-      figureValue = warriors * 2 + nonWarriors;
-    }
+      // Gormen Plaguebringers upgrade: each warrior counts as 2
+      if (power === 'gormen' && state.powers['gormen']!.upgradesInPlay.includes('gormen_plaguebringers_up')) {
+        const warriors = figures.filter(f => f.class === 'warrior' && f.power === 'gormen').length;
+        const nonWarriors = figures.filter(f => !(f.class === 'warrior' && f.power === 'gormen')).length;
+        figureValue = warriors * 2 + nonWarriors;
+      }
 
-    // Xarm Heartgrinder upgrade: single Heartgrinder counts as 4
-    if (power === 'xarm' && state.powers['xarm']!.upgradesInPlay.includes('xarm_heartgrinder_up')) {
-      const hasHeartgrinder = figures.some(f => f.class === 'incarnation' && f.power === 'xarm');
-      if (hasHeartgrinder) {
-        const others = figures.filter(f => !(f.class === 'incarnation' && f.power === 'xarm')).length;
-        figureValue = 4 + others;
+      // Xarm Heartgrinder upgrade: single Heartgrinder counts as 4
+      if (power === 'xarm' && state.powers['xarm']!.upgradesInPlay.includes('xarm_heartgrinder_up')) {
+        const hasHeartgrinder = figures.some(f => f.class === 'incarnation' && f.power === 'xarm');
+        if (hasHeartgrinder) {
+          const others = figures.filter(f => !(f.class === 'incarnation' && f.power === 'xarm')).length;
+          figureValue = 4 + others;
+        }
       }
     }
   }
 
-  // Gormen Pestilent Aura: +1 per own corruption token
+  // Gormen Pestilent Aura: +1 per own corruption token (stacks per copy)
   let bonus = 0;
-  if (!changerOfFateActive && power === 'gormen' && regionCardActive(state, regionId, 'gormen_pestilent_aura')) {
-    bonus += region.corruptionTokens['gormen'] ?? 0;
+  const auraCopies = changerOfFateActive ? 0 : countRegionCard(state, regionId, 'gormen_pestilent_aura');
+  if (auraCopies > 0 && power === 'gormen') {
+    bonus += (region.corruptionTokens['gormen'] ?? 0) * auraCopies;
   }
 
-  // Lasha Sweet Deceit: +2 per Noble and Hero token
-  if (!changerOfFateActive && power === 'lasha' && regionCardActive(state, regionId, 'lasha_sweet_lies')) {
+  // Lasha Sweet Deceit: +2 per Noble and Hero token (stacks per copy)
+  const sweetCopies = changerOfFateActive ? 0 : countRegionCard(state, regionId, 'lasha_sweet_lies');
+  if (sweetCopies > 0 && power === 'lasha') {
     const nobles = region.tokens.filter(t => t === 'noble').length;
     const heroes = region.tokens.filter(t => t === 'hero').length;
-    bonus += (nobles + heroes) * 2;
+    bonus += (nobles + heroes) * 2 * sweetCopies;
   }
 
   return cardCostSum + figureValue + bonus;
@@ -309,9 +330,10 @@ function calcResistance(
   const ratmen = region.tokens.filter(t => t === 'ratmen').length;
   resistance -= ratmen;
 
-  // Gormen Epidemic: -2
-  if (!changerOfFateActive && regionCardActive(state, regionId, 'gormen_pandemic')) {
-    resistance -= 2;
+  // Gormen Epidemic: -2 per copy
+  const pandemicCopies = changerOfFateActive ? 0 : countRegionCard(state, regionId, 'gormen_pandemic');
+  if (pandemicCopies > 0) {
+    resistance -= 2 * pandemicCopies;
   }
 
   // Fortification world card: +1 per peasant
@@ -340,6 +362,7 @@ function resolveCorruption(
   state: GameState,
   log: GameLog,
   corruptionSnapshot: Record<string, Record<Power, number>>,
+  placedInPhase: Record<string, Record<Power, number>>,
 ): { state: GameState; log: GameLog } {
   let s = state;
 
@@ -365,20 +388,28 @@ function resolveCorruption(
         if (tokensToPlace === 0) continue;
 
         s = log.apply(s, { type: 'corruption_placement', regionId, power, tokens: tokensToPlace });
-
-        // Dial advancement counters
-        s = checkDialAdvancement(s, regionId, power, tokensToPlace, changerOfFateActive, log);
+        placedInPhase[regionId]![power] += tokensToPlace;
       }
     }
 
-    // Gormen Plague Bloom: after corruption placement, remove Gormen figures and
-    // place 1 corruption token per 2 figures removed (before ruination check).
+    // Gormen Plague Bloom: after corruption placement, remove Gormen-controlled
+    // figures and place 1 corruption token per 2 figures removed (before ruination check).
     // War Cry zeroes the token half; the figure removal half still fires.
     if (!changerOfFateActive && regionCardActive(s, regionId, 'gormen_vile_consumption')) {
-      const gormenFigures = followersInRegion(s, regionId).filter(f => f.power === 'gormen');
+      const gormenFigures = followersInRegion(s, regionId, 'gormen');
       if (gormenFigures.length > 0) {
         const tokensToPlace = warCryActive ? 0 : Math.floor(gormenFigures.length / 2);
         s = log.apply(s, { type: 'vile_consumption', regionId, figuresRemoved: gormenFigures.length, tokensPlaced: tokensToPlace });
+        placedInPhase[regionId]!['gormen'] += tokensToPlace;
+      }
+    }
+
+    // Award Corruption-Phase DACs based on total tokens placed across all
+    // Corruption-Phase sources (Death's Perfume + cultists + Vile Consumption).
+    for (const power of s.activePowers) {
+      const totalPlaced = placedInPhase[regionId]![power] ?? 0;
+      if (totalPlaced >= 2 && !s.powers[power]!.dacRegionsThisPhase.includes(regionId)) {
+        s = checkDialAdvancement(s, regionId, power, totalPlaced, changerOfFateActive, log);
       }
     }
 
@@ -429,10 +460,10 @@ function corruptionTokensToPlace(
     warriors = powerFigs.filter(f => f.class === 'warrior' && f.power === 'lasha').length;
   }
 
-  // Tenzen Kaleidoscope: one cultist per opponent doesn't count
+  // Tenzen Kaleidoscope: one cultist per opponent per copy doesn't count
   let reduction = 0;
-  if (!changerOfFateActive && regionCardActive(state, regionId, 'tenzen_shimmer') && power !== 'tenzen') {
-    reduction = 1;
+  if (!changerOfFateActive && power !== 'tenzen') {
+    reduction = countRegionCard(state, regionId, 'tenzen_shimmer');
   }
 
   return Math.max(0, cultists + warriors - reduction);

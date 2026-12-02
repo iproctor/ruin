@@ -3,9 +3,10 @@ import { VP_WIN_THRESHOLD } from './constants.js';
 
 /** Check for game-over conditions. Returns null if game continues. */
 export function checkVictory(state: GameState): WinResult | null {
-  // Already determined
+  // Already determined (break ties if multiple powers reached dial victory simultaneously)
   if (state.winners !== null) {
-    return { winners: state.winners, condition: state.winCondition! };
+    const resolved = state.winners.length > 1 ? breakTies(state, state.winners) : state.winners;
+    return { winners: resolved, condition: state.winCondition! };
   }
 
   // VP threshold: any power at or above 50 VP

@@ -50,6 +50,7 @@ from typing import Any
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 WORKER_SCRIPT_PATH = REPO_ROOT / "scripts" / "lan_worker.mjs"
+WORKER_PY_SCRIPT_PATH = REPO_ROOT / "scripts" / "lan_worker.py"
 DEFAULT_PORT = 8765
 DEFAULT_LEASE_SEC = 120.0
 
@@ -418,6 +419,11 @@ class FarmState:
             return sha256_file(WORKER_SCRIPT_PATH)[:16]
         return "missing"
 
+    def worker_py_script_rev(self) -> str:
+        if WORKER_PY_SCRIPT_PATH.is_file():
+            return sha256_file(WORKER_PY_SCRIPT_PATH)[:16]
+        return "missing"
+
     def read_worker_config(self) -> dict[str, Any] | None:
         cfg_path = self.data_dir / "worker_config.json"
         if not cfg_path.is_file():
@@ -621,6 +627,12 @@ class FarmState:
             job = self.jobs.get(jid)
             if not job:
                 return {"error": "unknown job"}
+            # Guard against late completion reports from a timed-out/reassigned
+            # worker or already-finished/cancelled jobs.
+            if job.get("status") != "running":
+                return {"ok": False, "ignored": "not_running", "status": job.get("status")}
+            if job.get("worker_id") is not None and str(job.get("worker_id")) != wid_str:
+                return {"ok": False, "ignored": "wrong_worker", "status": job.get("status")}
             now = time.time()
             rc = int(payload.get("exit_code", 1))
             job["exit_code"] = rc
@@ -754,6 +766,7 @@ class FarmState:
                 "code_rev": code_rev,
                 "bundle_bytes": bundle_size,
                 "worker_rev": self.worker_script_rev(),
+                "worker_py_rev": self.worker_py_script_rev(),
                 "uptime_sec": round(time.time() - self.started_at, 1),
                 "coord_task": cfg.get("task", "none"),
                 "coord_iter": cfg.get("iter", 0),
@@ -1229,6 +1242,7 @@ def make_handler(state: FarmState, advertise_host: str, port: int):
                         "code_rev": code_rev,
                         "bundle_bytes": bundle_size,
                         "worker_rev": state.worker_script_rev(),
+                        "worker_py_rev": state.worker_py_script_rev(),
                         "mode": state.mode,
                         "coord_task": cfg.get("task", "none"),
                         "server_time": time.time(),
@@ -1383,6 +1397,7 @@ def make_handler(state: FarmState, advertise_host: str, port: int):
                     dest_name = qs.get("dest", ["inbox"])[0]
                     filename = qs.get("filename", [""])[0]
                     wid = qs.get("worker_id", ["?"])[0]
+                    shard_iter_raw = qs.get("iter", [""])[0]
                     allowed_dests = {
                         "inbox",
                         "bench_inbox_baseline",
@@ -1394,13 +1409,38 @@ def make_handler(state: FarmState, advertise_host: str, port: int):
                     if dest_name not in allowed_dests or not filename or "/" in filename or ".." in filename:
                         self._send_json({"error": "invalid dest or filename"}, HTTPStatus.BAD_REQUEST)
                         return
+                    cl = int(self.headers.get("Content-Length") or "0")
+                    # Reject stale in-flight bench shards from a prior iter/task
+                    # so they cannot contaminate a newly started H2H or baseline cycle.
+                    if dest_name.startswith("bench_inbox_") and shard_iter_raw.isdigit():
+                        cfg = state.read_worker_config() or {}
+                        active_iter = cfg.get("iter")
+                        active_task = cfg.get("task", "")
+                        active_power = cfg.get("current_power", "")
+                        expected_dest = (
+                            "bench_inbox_baseline" if active_task == "bench_baseline"
+                            else (f"bench_inbox_{active_power}" if active_task == "bench_h2h" and active_power else "")
+                        )
+                        if active_iter is not None and (int(shard_iter_raw) != int(active_iter) or dest_name != expected_dest):
+                            # Drain request body cleanly so keep-alive / client doesn't reset
+                            remaining = cl
+                            while remaining > 0:
+                                chunk = self.rfile.read(min(65536, remaining))
+                                if not chunk:
+                                    break
+                                remaining -= len(chunk)
+                            print(
+                                f"[farm] discarded stale bench shard ← W{wid}: {dest_name}/{filename} "
+                                f"(shard_iter={shard_iter_raw}, active={active_task}/{active_power}/iter={active_iter})"
+                            )
+                            self._send_json({"ok": True, "ignored": "stale_bench_shard"})
+                            return
                     dest_dir = state.data_dir / dest_name
                     dest_dir.mkdir(parents=True, exist_ok=True)
                     dest = safe_resolve(dest_dir, filename)
                     if not dest:
                         self._send_json({"error": "invalid filename"}, HTTPStatus.BAD_REQUEST)
                         return
-                    cl = int(self.headers.get("Content-Length") or "0")
                     written = atomic_stream_to_file(self.rfile, cl, dest)
                     state.record_coord_upload(wid, dest_name, filename, written)
                     print(f"[farm] coord upload ← W{wid}: {dest_name}/{filename} ({written:,} bytes)")
@@ -1645,16 +1685,23 @@ def cmd_submit(args: argparse.Namespace) -> None:
 
 def _wait_for_jobs(server: str, token: str, target_ids: set[str] | None, poll: float) -> None:
     while True:
-        st = api_request(server, "GET", "/api/status", token=token)
-        jobs = [j for j in st["jobs"] if target_ids is None or j["id"] in target_ids]
+        if target_ids is not None:
+            # Poll each target job directly via /api/jobs/<jid> so jobs never
+            # drop out of /api/status's 50-job tail.
+            jobs = []
+            for jid in sorted(target_ids):
+                jobs.append(api_request(server, "GET", f"/api/jobs/{jid}", token=token))
+        else:
+            st = api_request(server, "GET", "/api/status", token=token)
+            jobs = st["jobs"]
         active = [j for j in jobs if j["status"] in ("pending", "running")]
         done = [j for j in jobs if j["status"] == "done"]
-        failed = [j for j in jobs if j["status"] == "failed"]
+        failed = [j for j in jobs if j["status"] not in ("pending", "running", "done")]
         if not active:
-            print(f"All jobs finished: {len(done)} done, {len(failed)} failed.")
+            print(f"All jobs finished: {len(done)} done, {len(failed)} failed/cancelled.")
             if failed:
                 for j in failed:
-                    print(f"  FAILED {j['id']} ({j['label']}): {j.get('last_error','')}")
+                    print(f"  {j['status'].upper()} {j['id']} ({j['label']}): {j.get('last_error','')}")
                     if j.get("stderr_tail"):
                         print("    stderr:", j["stderr_tail"].splitlines()[-1])
                 raise SystemExit(1)

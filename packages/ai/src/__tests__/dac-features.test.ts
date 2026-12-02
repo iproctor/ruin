@@ -355,7 +355,78 @@ describe('expectedDoubleTick mirrors expectedDac strict-max', () => {
   });
 });
 
+describe('Wave 3 feature parity fixes (870 dims preserved)', () => {
+  test('Xarm projects DAC in a ruined region (battles still occur there)', () => {
+    let s = fresh();
+    s = {
+      ...s,
+      regions: { ...s.regions, [POP]: { ...s.regions[POP]!, ruinationCardIndex: 1 } },
+    };
+    s = placeFigure(s, 'xarm', 'warrior', POP);
+    s = placeFigure(s, 'gormen', 'cultist', POP);
+    const v = extractFeatures(s, 'xarm');
+    expect(v[OPTIMISTIC_DAC_OFFSET('xarm')]).toBeCloseTo(1 / 3, 5);
+    expect(readBlock(v, EXPECTED_DAC_START).xarm).toBeCloseTo(1 / 3, 5);
+  });
+
+  test('mittelreich_diplomacy + event suppresses Xarm battle DAC and opponent attrition', () => {
+    let s = fresh();
+    s = setWorldSlot(s, 1, 'mittelreich_diplomacy');
+    s = addToken(s, POP, 'event');
+    s = placeFigure(s, 'xarm', 'warrior', POP);
+    s = placeFigure(s, 'xarm', 'warrior', POP);
+    s = placeFigure(s, 'gormen', 'cultist', POP);
+    s = placeFigure(s, 'gormen', 'cultist', POP);
+    const v = extractFeatures(s, 'gormen');
+    // No battle occurs: Xarm gets 0 DAC, Gormen suffers 0 attrition and keeps both cultists
+    expect(readBlock(v, EXPECTED_DAC_START).xarm).toBe(0);
+    expect(readBlock(v, EXPECTED_DAC_START).gormen).toBeCloseTo(1 / 3, 5);
+  });
+
+  test('end phase does not double-count dialCounters with board figures', () => {
+    let s = fresh();
+    s = { ...s, phase: 'end' };
+    s = setDialCounters(s, 'xarm', 1);
+    s = placeFigure(s, 'xarm', 'warrior', POP);
+    s = placeFigure(s, 'gormen', 'cultist', POP);
+    const v = extractFeatures(s, 'xarm');
+    expect(v[OPTIMISTIC_DAC_OFFSET('xarm')]).toBeCloseTo(1 / 3, 5);
+    expect(readBlock(v, EXPECTED_DAC_START).xarm).toBeCloseTo(1 / 3, 5);
+  });
+
+  test('upgraded Lasha Addicts (def=2) survive 2 enemy dice better than def=1 cultists', () => {
+    let s = fresh();
+    s = addToken(s, POP, 'noble');
+    s = placeFigure(s, 'lasha', 'cultist', POP);
+    s = placeFigure(s, 'lasha', 'cultist', POP);
+    s = placeFigure(s, 'lasha', 'cultist', POP);
+    s = placeFigure(s, 'xarm', 'warrior', POP); // 2 dice -> 1.2 expected hits
+    // Base def=1: 3 - 1.2 = 1.8 < 2 -> expectedDac = 0
+    const vBase = extractFeatures(s, 'lasha');
+    expect(readBlock(vBase, EXPECTED_DAC_START).lasha).toBe(0);
+    // Upgraded Addicts (def=2): 1.2 / 2 = 0.6 kills -> 2.4 >= 2 -> expectedDac = 1/3
+    const sUp: GameState = {
+      ...s,
+      powers: { ...s.powers, lasha: { ...s.powers.lasha!, upgradesInPlay: ['lasha_addicts_up'] } },
+    };
+    const vUp = extractFeatures(sUp, 'lasha');
+    expect(readBlock(vUp, EXPECTED_DAC_START).lasha).toBeCloseTo(1 / 3, 5);
+  });
+
+  test('xarm_war_frenzy adds attrition against non-Xarm cultists', () => {
+    let s = fresh();
+    s = placeFigure(s, 'gormen', 'cultist', POP);
+    s = placeFigure(s, 'gormen', 'cultist', POP);
+    // Without War Frenzy: 0 enemy dice -> 2 survivors -> DAC = 1/3
+    expect(readBlock(extractFeatures(s, 'gormen'), EXPECTED_DAC_START).gormen).toBeCloseTo(1 / 3, 5);
+    // With War Frenzy: 2 dice (1.2 hits) -> 0.8 survivors < 2 -> DAC = 0
+    s = setChaosCard(s, POP, 0, 'xarm_war_frenzy', 'xarm');
+    expect(readBlock(extractFeatures(s, 'gormen'), EXPECTED_DAC_START).gormen).toBe(0);
+  });
+});
+
 test('feature vector length still matches FEATURE_DIM after edits', () => {
   const v = extractFeatures(fresh(), 'gormen');
   expect(v.length).toBe(FEATURE_DIM);
+  expect(FEATURE_DIM).toBe(870);
 });

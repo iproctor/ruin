@@ -22,26 +22,60 @@ import { extractFeatures, extractFeaturesAllPowers, powerIndex, POWERS } from '.
 let cachedModel: Mlp | null = null;
 const perPowerModels: Map<Power, Mlp> = new Map();
 const perPowerPolicyModels: Map<Power, Mlp> = new Map();
+// Track Mlp instances constructed inside this module so overwriting/clearing
+// frees their native C-heap handles without disposing caller-cached instances
+// passed in via setModelForPower.
+const ownedModels = new WeakSet<Mlp>();
+
+function disposeIfOwned(m: Mlp | null | undefined): void {
+  if (m && ownedModels.has(m)) {
+    ownedModels.delete(m);
+    m.dispose();
+  }
+}
 
 export function loadModel(json: ModelJson): void {
-  cachedModel = Mlp.fromJson(json);
+  const prev = cachedModel;
+  const next = Mlp.fromJson(json);
+  ownedModels.add(next);
+  cachedModel = next;
+  if (prev !== next) disposeIfOwned(prev);
 }
 
 export function loadModelForPower(power: Power, json: ModelJson): void {
-  perPowerModels.set(power, Mlp.fromJson(json));
+  const prev = perPowerModels.get(power);
+  const next = Mlp.fromJson(json);
+  ownedModels.add(next);
+  perPowerModels.set(power, next);
+  if (prev !== next) disposeIfOwned(prev);
+}
+
+/** Swap a pre-compiled (caller-cached) Mlp into a power slot without cloning
+ *  weights or allocating native C buffers. Caller owns disposal. */
+export function setModelForPower(power: Power, model: Mlp): void {
+  const prev = perPowerModels.get(power);
+  perPowerModels.set(power, model);
+  if (prev !== model) disposeIfOwned(prev);
 }
 
 export function loadPolicyModelForPower(power: Power, json: ModelJson): void {
-  perPowerPolicyModels.set(power, Mlp.fromJson(json));
+  const prev = perPowerPolicyModels.get(power);
+  const next = Mlp.fromJson(json);
+  ownedModels.add(next);
+  perPowerPolicyModels.set(power, next);
+  if (prev !== next) disposeIfOwned(prev);
 }
 
 export function clearModel(): void {
+  const prevGlobal = cachedModel;
   cachedModel = null;
-  perPowerModels.clear();
-  perPowerPolicyModels.clear();
+  disposeIfOwned(prevGlobal);
+  clearPerPowerModels();
 }
 
 export function clearPerPowerModels(): void {
+  for (const m of perPowerModels.values()) disposeIfOwned(m);
+  for (const m of perPowerPolicyModels.values()) disposeIfOwned(m);
   perPowerModels.clear();
   perPowerPolicyModels.clear();
 }
@@ -65,7 +99,7 @@ export function hasPolicyHeadFor(power: Power): boolean {
  */
 export function loadModelsForPowers(models: Record<Power, ModelJson>): void {
   for (const p of POWERS) {
-    perPowerModels.set(p, Mlp.fromJson(models[p]));
+    loadModelForPower(p, models[p]);
   }
 }
 

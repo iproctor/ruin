@@ -112,17 +112,32 @@ function effectiveQ(
  * Each player maximises their own avg score. The acting player's perspective
  * is determined by the action stored on the child being scored.
  */
-export function ucb1(node: MctsNode, explorationC: number, xarmSuppression: number = 0): number {
+export function ucb1(
+  node: MctsNode,
+  explorationC: number,
+  xarmSuppression: number = 0,
+  bounds: QBounds = null,
+  parentVisitsOverride?: number,
+): number {
   if (node.visits === 0) {
     return Infinity;
   }
   const parent = node.parent;
-  const parentVisits = parent !== null ? parent.visits : node.visits;
+  const parentVisits = Math.max(1, parentVisitsOverride ?? (parent !== null ? parent.visits : node.visits));
 
   const acting = actingPowerForChild(node);
-  const exploitation = effectiveQ(node.totalScores, node.visits, acting, xarmSuppression);
+  const exploitation = normQ(
+    effectiveQ(node.totalScores, node.visits, acting, xarmSuppression),
+    bounds,
+  );
   const exploration = explorationC * Math.sqrt(Math.log(parentVisits) / node.visits);
   return exploitation + exploration;
+}
+
+/** Acting-power effective Q for a root child (used for tie-breaking). */
+export function childEffectiveQ(node: MctsNode, xarmSuppression: number = 0): number {
+  if (node.visits <= 0) return -Infinity;
+  return effectiveQ(node.totalScores, node.visits, actingPowerForChild(node), xarmSuppression);
 }
 
 export const FPU_REDUCTION = 0.1;
@@ -168,15 +183,18 @@ export function puctForUntriedAction(
   explorationC: number,
   xarmSuppression: number = 0,
   bounds: QBounds = null,
+  minSpan: number = 0.015,
+  parentVisitsOverride?: number,
 ): number {
-  const parentVisits = Math.max(1, parent.visits);
+  const parentVisits = Math.max(1, parentVisitsOverride ?? parent.visits);
   const acting = action.power as Power;
 
   let exploitation: number;
   if (parent.visits > 0) {
     const parentAvg = effectiveQ(parent.totalScores, parent.visits, acting, xarmSuppression);
+    const unnormFpu = Math.min(FPU_REDUCTION, Math.max(0.01, minSpan * 2));
     exploitation = bounds === null
-      ? Math.max(0, parentAvg - FPU_REDUCTION)
+      ? parentAvg - unnormFpu
       : normQ(parentAvg, bounds) - FPU_REDUCTION * 2;
   } else {
     exploitation = 0.5;
@@ -186,7 +204,13 @@ export function puctForUntriedAction(
   return exploitation + exploration;
 }
 
-export function puct(node: MctsNode, explorationC: number, xarmSuppression: number = 0, bounds: QBounds = null): number {
+export function puct(
+  node: MctsNode,
+  explorationC: number,
+  xarmSuppression: number = 0,
+  bounds: QBounds = null,
+  minSpan: number = 0.015,
+): number {
   const parent = node.parent;
   const parentVisits = parent !== null ? Math.max(1, parent.visits) : Math.max(1, node.visits);
   const acting = actingPowerForChild(node);
@@ -196,8 +220,9 @@ export function puct(node: MctsNode, explorationC: number, xarmSuppression: numb
     exploitation = normQ(effectiveQ(node.totalScores, node.visits, acting, xarmSuppression), bounds);
   } else if (parent !== null && parent.visits > 0) {
     const parentAvg = effectiveQ(parent.totalScores, parent.visits, acting, xarmSuppression);
+    const unnormFpu = Math.min(FPU_REDUCTION, Math.max(0.01, minSpan * 2));
     exploitation = bounds === null
-      ? Math.max(0, parentAvg - FPU_REDUCTION)
+      ? parentAvg - unnormFpu
       : normQ(parentAvg, bounds) - FPU_REDUCTION * 2;
   } else {
     exploitation = 0.5;

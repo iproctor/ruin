@@ -8,6 +8,7 @@ import {
 } from '../constants.js';
 import {
   updatePower, updateRegion, isWorldCardActive, followersInRegion,
+  isRuined, countRegionCard, isWarCryActive,
 } from '../helpers.js';
 import { rollWithExplosions, countHits, makeRng, shuffle } from '../dice.js';
 import { GameLog } from '../gameLog.js';
@@ -237,22 +238,31 @@ export function isBattleHitAssignmentLegal(
   const changerOfFateActive = (ctx['changerOfFateActive'] as boolean | undefined) ?? false;
 
   const { regionId, followerIds, peasantsToTake = 0, power: attacker, warFrenzyPartialHits } = action;
+  if (peasantsToTake < 0) return false;
+  const isWarFrenzy = Boolean(ctx['isWarFrenzy']);
+  if (!isWarFrenzy && warFrenzyPartialHits && warFrenzyPartialHits.length > 0) return false;
 
   let spent = peasantsToTake;
-  for (const e of warFrenzyPartialHits ?? []) spent += e.hits;
+  for (const e of warFrenzyPartialHits ?? []) {
+    if (e.hits <= 0) return false;
+    spent += e.hits;
+  }
   const killed = new Set<string>();
   for (const fId of followerIds) {
+    if (killed.has(fId)) continue;
     let fig: FollowerInstance | undefined;
     for (const p of state.activePowers) {
       fig = state.powers[p]!.followers.find(f => f.id === fId && f.regionId === regionId);
       if (fig) break;
     }
     if (!fig) continue;
+    if ((fig.controlledBy ?? fig.power) === attacker || fig.tipped || fig.protected) continue;
     const def = effectiveDefense(state, regionId, fig, attacker);
     if (spent + def > hitsBudget) continue;
     spent += def;
     killed.add(fId);
   }
+  if (spent > hitsBudget) return false;
   const leftover = hitsBudget - spent;
   if (leftover <= 0) return true;
 
@@ -287,25 +297,39 @@ export function applyBattleHitAssignment(
   }
 
   // Apply War Frenzy partial hits (don't kill, just accumulate on figure for Xarm's normal battle)
-  if (warFrenzyPartialHits && warFrenzyPartialHits.length > 0) {
+  let partialSpent = 0;
+  const isWarFrenzy = Boolean(ctx['isWarFrenzy']);
+  if (isWarFrenzy && warFrenzyPartialHits && warFrenzyPartialHits.length > 0) {
     for (const { followerId, hits } of warFrenzyPartialHits) {
+      if (hits <= 0) continue;
+      let targetFig: FollowerInstance | undefined;
+      for (const p of s.activePowers) {
+        targetFig = s.powers[p]!.followers.find(f => f.id === followerId && f.regionId === regionId);
+        if (targetFig) break;
+      }
+      if (!targetFig || (targetFig.controlledBy ?? targetFig.power) === attacker || targetFig.tipped || targetFig.protected) continue;
       s = log.apply(s, { type: 'war_frenzy_partial', regionId, followerId, hits });
+      partialSpent += hits;
     }
   }
 
   // Claim chosen peasants first
+  let actualPeasants = 0;
   for (let i = 0; i < peasantsToTake; i++) {
     if (!s.regions[regionId]!.tokens.includes('peasant')) break;
     s = claimPeasant(s, regionId, attacker, log);
+    actualPeasants++;
   }
 
   // Apply kills for each chosen follower. Track remaining hits so we can't
   // kill more than the attacker paid for (e.g. an upgraded-defense figure
   // that the caller misjudged as defense 1).
   const hitsRemaining = (ctx['hitsRemaining'] as number | undefined) ?? Infinity;
-  let hitsLeft = hitsRemaining - peasantsToTake;
+  let hitsLeft = hitsRemaining - actualPeasants - partialSpent;
   let xarmKilledEnemy = false;
+  const killedIds = new Set<string>();
   for (const fId of followerIds) {
+    if (killedIds.has(fId)) continue;
     // Find figure in powers
     let figure: FollowerInstance | undefined;
     for (const p of s.activePowers) {
@@ -313,10 +337,12 @@ export function applyBattleHitAssignment(
       if (figure) break;
     }
     if (!figure) continue;
+    if ((figure.controlledBy ?? figure.power) === attacker || figure.tipped || figure.protected) continue;
 
     const defense = effectiveDefense(s, regionId, figure, attacker);
     if (hitsLeft < defense) continue; // not enough hits — skip this kill
     hitsLeft -= defense;
+    killedIds.add(fId);
     if (attacker === 'xarm' && (figure.controlledBy ?? figure.power) !== 'xarm') {
       xarmKilledEnemy = true;
     }
@@ -324,13 +350,19 @@ export function applyBattleHitAssignment(
     // Mark as tipped (battle_kill event sets tipped=true in applyEvent)
     s = log.apply(s, { type: 'battle_kill', regionId, attacker, targetPower: figure.power as Power, targetClass: figure.class, targetId: fId });
 
-    // Xarm Heart Offering: draw a chaos card per kill
-    if (!changerOfFateActive && regionCardActive(s, regionId, 'xarm_ritual_death') && attacker === 'xarm') {
-      s = drawCardForPower(s, 'xarm', log);
+    // Xarm Heart Offering: draw a chaos card per kill (stacks per copy)
+    const ritualCopies = countRegionCard(s, regionId, 'xarm_ritual_death');
+    if (ritualCopies > 0 && attacker === 'xarm') {
+      for (let d = 0; d < ritualCopies; d++) {
+        s = drawCardForPower(s, 'xarm', log);
+      }
     }
 
     // Xarm Heartrippers upgrade: place 1 corruption token per warrior kill
+    // (cannot place corruption in ruined regions or under War Cry).
     if (attacker === 'xarm' &&
+        !isRuined(s.regions[regionId]!) &&
+        !isWarCryActive(s, regionId) &&
         s.powers['xarm']!.upgradesInPlay.includes('xarm_heartrippers_up') &&
         followersInRegion(s, regionId, 'xarm').some(f => f.class === 'warrior')) {
       s = log.apply(s, { type: 'heartrippers_corruption', regionId, tokens: 1 });
@@ -431,34 +463,60 @@ function resolveRegion(
       (hasPeasants || hasEnemyTargets(p));
   });
 
-  // Battle occurs if someone can roll and there are targets
-  const battleOccurs = powersThatCanRoll.length > 0;
-  if (!battleOccurs) return { state: s, log };
+  // Check whether Inevitable Rot has valid targets even if no dice are rolled
+  const hasActiveInevitableRot = !changerOfFateActive &&
+    regionCardActive(s, regionId, 'gormen_inevitable_rot') &&
+    (region.corruptionTokens['gormen'] ?? 0) > 0 &&
+    regionFigures.some(f => {
+      const ctrl = f.controlledBy ?? f.power;
+      return ctrl !== 'gormen' && (f.class === 'cultist' || f.class === 'warrior') && !f.tipped && !f.protected;
+    });
+
+  // Check whether Lasha's Rapture upgrade has an eligible enemy (even if Fate-Shielded)
+  const lashaRapturePresent = powersPresent.includes('lasha') &&
+    s.powers['lasha']!.upgradesInPlay.includes('lasha_rapture_up') &&
+    regionFigures.some(f => f.class === 'incarnation' && (f.controlledBy ?? f.power) === 'lasha');
+  const hasRaptureTarget = lashaRapturePresent &&
+    regionFigures.some(f => (f.controlledBy ?? f.power) !== 'lasha' && (f.class === 'cultist' || f.class === 'warrior'));
+
+  // Battle occurs if someone can roll (with targets) or Rapture can enthrall
+  const battleOccurs = powersThatCanRoll.length > 0 || hasRaptureTarget;
+  if (!battleOccurs) {
+    if (hasActiveInevitableRot) {
+      return runPostUndying(s, regionId, log);
+    }
+    return { state: s, log };
+  }
 
   // Emit region start event
   log.emit({ type: 'battle_region_start', regionId });
 
   // ── Beginning-of-battle: Rapture upgrade (Lasha) ─────────────────────────
-  // Pause for player choice when 2+ enemy Cultists/Warriors are eligible;
-  // auto-pick when there's only one (no real choice).
-  if (!changerOfFateActive && powersPresent.includes('lasha') &&
-      s.powers['lasha']!.upgradesInPlay.includes('lasha_rapture_up')) {
+  // Rapture is an Upgrade (NOT a Chaos Card), so Changer of Fate does NOT
+  // cancel it. Deduplicate identical target equivalence classes so we only
+  // pause when 2+ strategically distinct enemy Cultists/Warriors exist.
+  if (lashaRapturePresent) {
     const raptureRegionFigs = followersInRegion(s, regionId);
-    const rapture = raptureRegionFigs.find(
-      f => f.class === 'incarnation' && (f.controlledBy ?? f.power) === 'lasha'
-    );
-    if (rapture) {
-      const targets = raptureRegionFigs.filter(f => {
-        const ctrl = f.controlledBy ?? f.power;
-        return ctrl !== 'lasha' && (f.class === 'cultist' || f.class === 'warrior');
-      });
-      if (targets.length >= 2) {
-        return pauseForRaptureChoice(s, regionId, targets.map(t => t.id), log);
+    const targets = raptureRegionFigs.filter(f => {
+      const ctrl = f.controlledBy ?? f.power;
+      return ctrl !== 'lasha' && (f.class === 'cultist' || f.class === 'warrior');
+    });
+    const seenKeys = new Set<string>();
+    const uniqueTargets: FollowerInstance[] = [];
+    for (const f of targets) {
+      const freeUsed = (s.powers[f.power]?.freeRedeployIds ?? []).includes(f.id) ? 1 : 0;
+      const key = `${f.power}|${f.controlledBy ?? f.power}|${f.class}|${f.protected ? 1 : 0}|${f.warFrenzyHits}|${freeUsed}`;
+      if (!seenKeys.has(key)) {
+        seenKeys.add(key);
+        uniqueTargets.push(f);
       }
-      const target = targets[0];
-      if (target) {
-        s = log.apply(s, { type: 'rapture_control', regionId, targetPower: target.power as Power, targetClass: target.class, targetId: target.id });
-      }
+    }
+    if (uniqueTargets.length >= 2) {
+      return pauseForRaptureChoice(s, regionId, uniqueTargets.map(t => t.id), log);
+    }
+    const target = uniqueTargets[0];
+    if (target) {
+      s = log.apply(s, { type: 'rapture_control', regionId, targetPower: target.power as Power, targetClass: target.class, targetId: target.id });
     }
   }
 
@@ -495,11 +553,13 @@ function resolveRegionAfterRapture(
   const hasWarFrenzyTarget = !changerOfFateActive && hasWarFrenzy &&
     (hasPeasants || getEnemyFigures(s, regionId, 'xarm', changerOfFateActive).length > 0);
   if (!hasAnyNormalTarget && !hasWarFrenzyTarget) {
-    return { state: s, log };
+    // Still run end-of-battle effects (e.g. Gormen's Inevitable Rot) even when
+    // Rapture removed the only attacker or all enemies are Fate-Shielded.
+    return runPostUndying(s, regionId, log);
   }
 
   // ── Beginning-of-battle: War Frenzy ──────────────────────────────────────
-  if (!changerOfFateActive && !euphoricHaze && hasWarFrenzy && powersPresent.some(p => p !== 'xarm')) {
+  if (!euphoricHaze && hasWarFrenzyTarget) {
     const wfResult = runWarFrenzy(s, regionId, log);
     s = wfResult.state;
     log = wfResult.log;
@@ -617,7 +677,10 @@ function runWarFrenzy(
     const peasantsAvailableWF = s.regions[regionId]!.tokens.filter(t => t === 'peasant').length;
     const enemiesWF = getEnemyFigures(s, regionId, 'xarm', changerOfFateActive);
     const canKillWF = enemiesWF.some((e) => e.defense <= hits);
-    if (peasantsAvailableWF > 0 || canKillWF) {
+    // Pause when hits < min(enemy.defense) only if Xarm also has normal-battle
+    // attack in this region so partial hits can actually carry over.
+    const canAssignPartialWF = enemiesWF.length > 0 && getTotalAttack(s, regionId, 'xarm') > 0;
+    if (peasantsAvailableWF > 0 || canKillWF || canAssignPartialWF) {
       return pauseForHitChoice(
         s, regionId, 'xarm', hits, changerOfFateActive,
         { type: 'normal_battle', powerIndex: 0, clearTipped: true },
@@ -822,12 +885,14 @@ function runPostUndying(
   }
 
   // ── End-of-battle: Corruption's Harvest ──────────────────────────────────
-  if (!changerOfFateActive && regionCardActive(s, regionId, 'gormen_inevitable_rot')) {
+  const rotCopies = countRegionCard(s, regionId, 'gormen_inevitable_rot');
+  if (rotCopies > 0) {
     const gormenCorr = s.regions[regionId]!.corruptionTokens['gormen'] ?? 0;
-    if (gormenCorr > 0) {
+    const maxKills = gormenCorr * rotCopies;
+    if (maxKills > 0) {
       const targets = followersInRegion(s, regionId).filter(f => {
         const ctrl = f.controlledBy ?? f.power;
-        return ctrl !== 'gormen' && (f.class === 'cultist' || f.class === 'warrior') && !f.tipped;
+        return ctrl !== 'gormen' && (f.class === 'cultist' || f.class === 'warrior') && !f.tipped && !f.protected;
       });
 
       if (targets.length > 0) {
@@ -836,10 +901,10 @@ function runPostUndying(
           pendingAction: {
             waitingFor: 'gormen',
             actionKind: 'corruption_harvest_choice',
-            context: { regionId, maxKills: gormenCorr },
+            context: { regionId, maxKills },
           },
         };
-        log.emit({ type: 'awaiting_action', power: 'gormen', actionKind: 'corruption_harvest_choice', context: { regionId, maxKills: gormenCorr }, description: `${regionId}: ${CARD_BY_ID['gormen_inevitable_rot']!.name} — Gormen may kill up to ${gormenCorr} enemy figure(s). Waiting for choice.` });
+        log.emit({ type: 'awaiting_action', power: 'gormen', actionKind: 'corruption_harvest_choice', context: { regionId, maxKills }, description: `${regionId}: ${CARD_BY_ID['gormen_inevitable_rot']!.name} — Gormen may kill up to ${maxKills} enemy figure(s). Waiting for choice.` });
         return { state: s, log };
       }
     }
@@ -903,12 +968,12 @@ export function effectiveDefense(
   );
   let defense = isUpgraded ? def.upgraded.defense : def.base.defense;
 
-  const changerOfFateActive = regionCardActive(state, regionId, 'tenzen_changer_of_fate');
-  const hasRottingGrasp = !changerOfFateActive && regionCardActive(state, regionId, 'gormen_pestilent_touch');
-  const hasBlightWard = !changerOfFateActive && regionCardActive(state, regionId, 'gormen_rain_of_bile');
+  const ctrl = figure.controlledBy ?? figure.power;
+  const rottingGraspCopies = countRegionCard(state, regionId, 'gormen_pestilent_touch');
+  const blightWardCopies = countRegionCard(state, regionId, 'gormen_rain_of_bile');
 
-  if (hasBlightWard && owner === 'gormen') defense += 1;
-  if (hasRottingGrasp && owner !== 'gormen') defense = Math.max(1, defense - 1);
+  if (blightWardCopies > 0 && ctrl === 'gormen') defense += blightWardCopies;
+  if (rottingGraspCopies > 0 && ctrl !== 'gormen') defense = Math.max(1, defense - rottingGraspCopies);
   if (attacker === 'xarm' && figure.warFrenzyHits > 0) defense = Math.max(1, defense - figure.warFrenzyHits);
 
   return defense;
@@ -920,8 +985,8 @@ function getEnemyFigures(
   attacker: Power,
   changerOfFateActive: boolean,
 ): Array<{ figure: FollowerInstance; defense: number }> {
-  const hasRottingGrasp = !changerOfFateActive && regionCardActive(state, regionId, 'gormen_pestilent_touch');
-  const hasBlightWard = !changerOfFateActive && regionCardActive(state, regionId, 'gormen_rain_of_bile');
+  const rottingGraspCopies = changerOfFateActive ? 0 : countRegionCard(state, regionId, 'gormen_pestilent_touch');
+  const blightWardCopies = changerOfFateActive ? 0 : countRegionCard(state, regionId, 'gormen_rain_of_bile');
 
   return followersInRegion(state, regionId)
     .filter(f => {
@@ -930,17 +995,18 @@ function getEnemyFigures(
     })
     .map(f => {
       const owner = f.power as Power;
+      const ctrl = f.controlledBy ?? f.power;
       const def = FOLLOWERS[owner]![f.class]!;
       const isUpgraded = state.powers[owner]!.upgradesInPlay.some(u =>
         UPGRADES.find(up => up.id === u)?.upgradeType === f.class
       );
       let defense = isUpgraded ? def.upgraded.defense : def.base.defense;
 
-      // Blight Ward: +1 to Gormen figures' defense
-      if (hasBlightWard && owner === 'gormen') defense += 1;
+      // Blight Ward: +1 per copy to Gormen-controlled figures' defense
+      if (blightWardCopies > 0 && ctrl === 'gormen') defense += blightWardCopies;
 
-      // Rotting Grasp: -1 to non-Gormen figures' defense (min 1)
-      if (hasRottingGrasp && owner !== 'gormen') defense = Math.max(1, defense - 1);
+      // Rotting Grasp: -1 per copy to non-Gormen-controlled figures' defense (min 1)
+      if (rottingGraspCopies > 0 && ctrl !== 'gormen') defense = Math.max(1, defense - rottingGraspCopies);
 
       // War Frenzy carry-over: partial hits from War Frenzy reduce effective defense for Xarm only
       if (attacker === 'xarm' && f.warFrenzyHits > 0) defense = Math.max(1, defense - f.warFrenzyHits);
@@ -994,8 +1060,9 @@ function removeFigureFromBoard(
       for (const f of s.powers[power]!.followers) {
         if (f.regionId !== regionId) continue;
         if (f.controlledBy !== 'lasha') continue;
-        // Musk only enthralls cultists; if a musk card is here, leave the cultist controlled.
-        if (muskHere && f.class === 'cultist') continue;
+        // Release figures enthralled by The Rapture; keep Narcotic Musk-controlled cultists.
+        if (f.controlSource === 'musk') continue;
+        if (f.controlSource == null && muskHere && f.class === 'cultist') continue;
         s = log.apply(s, { type: 'control_released', followerId: f.id, power: f.power as Power });
       }
     }

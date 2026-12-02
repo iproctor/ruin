@@ -8,7 +8,7 @@ import { GameLog } from '../gameLog.js';
 import {
   updatePower, legalPlacementRegions,
   cardSlotsAvailable, isRuined, followersInRegion, isWorldCardActive,
-  addTokenToRegion,
+  addTokenToRegion, hasChangerOfFate, countRegionCard, isWarCryActive,
 } from '../helpers.js';
 
 // ─── Summon a figure ──────────────────────────────────────────────────────────
@@ -46,9 +46,10 @@ export function applySummonFigure(
   }
 
   // Killing Ground: non-Xarm figures cannot be moved away from a region with this card
+  // (unless cancelled by Changer of Fate).
   if (follower.regionId !== null) {
     const fromRegion = follower.regionId;
-    const killingGround = s.regions[fromRegion]!.chaosCards.some(c => c?.cardId === 'xarm_carnage_trap');
+    const killingGround = countRegionCard(s, fromRegion, 'xarm_carnage_trap') > 0;
     if (killingGround && (follower.controlledBy ?? follower.power) !== 'xarm') {
       throw new Error(`Killing Ground: ${power} figures cannot be moved away from ${fromRegion}`);
     }
@@ -58,11 +59,19 @@ export function applySummonFigure(
   const plaguefatherActive = power === 'gormen' && follower.class === 'incarnation' &&
       s.powers['gormen']!.upgradesInPlay.includes('gormen_plaguefather_up');
 
-  // Reject carry: true if conditions aren't met
+  // Detect whether this summon consumes Plaguecarrier's once-per-round free redeploy
+  // (checked before Stasis Web +2 so freeRedeployIds is recorded even when cost === 2).
+  const usedFreeRedeploy = power === 'gormen' && follower.class === 'cultist' &&
+      s.powers['gormen']!.upgradesInPlay.includes('gormen_plaguecarriers_up') &&
+      !followersInRegion(s, toRegion, 'gormen').some(f => f.id !== follower.id) &&
+      !(s.powers['gormen']!.freeRedeployIds ?? []).includes(follower.id);
+
+  // Reject carry: true if conditions aren't met (cannot carry onto a ruined region)
   if (action.carry === true) {
     const canCarry = power === 'tenzen' && follower.class === 'cultist' &&
       s.powers['tenzen']!.upgradesInPlay.includes('tenzen_apprentices_up') &&
       follower.regionId !== null &&
+      !isRuined(s.regions[toRegion]!) &&
       s.regions[follower.regionId]!.tokens.includes('chaos_stone');
     if (!canCarry) throw new Error('Cannot carry: no chaos stone in source region or conditions not met');
   }
@@ -71,14 +80,23 @@ export function applySummonFigure(
   const fromRegion = follower.regionId;
 
   // Apply summon via event
-  s = log.apply(s, { type: 'summon_figure', power, followerId, followerClass: follower.class, toRegion, fromRegion, cost });
+  s = log.apply(s, {
+    type: 'summon_figure',
+    power,
+    followerId,
+    followerClass: follower.class,
+    toRegion,
+    fromRegion,
+    cost,
+    ...(usedFreeRedeploy ? { usedFreeRedeploy: true } : {}),
+  });
 
-  // Plaguefather corruption after summon. The 2 tokens placed satisfy
+  // Plaguefather corruption after summon. Cannot place corruption in ruined
+  // regions or regions protected by War Cry. The 2 tokens placed satisfy
   // Gormen's DAC condition ("place 2+ corruption tokens in a Populous region
   // during the same phase") when the summon target is a populous region.
-  // Only one DAC per (region, phase): if Gormen has already earned a DAC for
-  // this region this phase (e.g. Plaguefather was moved out and back), skip.
-  if (plaguefatherActive) {
+  // Only one DAC per (region, phase).
+  if (plaguefatherActive && !isRuined(s.regions[toRegion]!) && !isWarCryActive(s, toRegion)) {
     s = log.apply(s, { type: 'card_effect', subtype: 'plaguefather_corruption', power, regionId: toRegion, tokens: 2 });
     if (s.regions[toRegion]!.populous &&
         !s.powers['gormen']!.dacRegionsThisPhase.includes(toRegion)) {
@@ -86,10 +104,11 @@ export function applySummonFigure(
     }
   }
 
-  // Tenzen Apprentice upgrade: carry Chaos Stone when moved from board.
+  // Tenzen Apprentice upgrade: carry Chaos Stone when moved from board to a non-ruined region.
   if (power === 'tenzen' && follower.class === 'cultist' &&
       s.powers['tenzen']!.upgradesInPlay.includes('tenzen_apprentices_up') &&
-      fromRegion !== null) {
+      fromRegion !== null &&
+      !isRuined(s.regions[toRegion]!)) {
     if (s.regions[fromRegion]!.tokens.includes('chaos_stone')) {
       if (action.carry !== undefined) {
         // Carry decision bundled into the summon action
@@ -132,11 +151,36 @@ export function applyPlayCard(
   const cost = getCardCost(s, power, cardId, toRegion);
   if (p.powerPoints < cost) throw new Error(`Not enough power points`);
 
+  const textCancelledByChanger = cardId !== 'tenzen_changer_of_fate' && hasChangerOfFate(s, toRegion);
+
   // Apply play_card event (removes from hand, places on board, deducts PP)
   s = log.apply(s, { type: 'play_card', power, cardId, cardName: cardDef.name, toRegion, slotIndex, cost });
 
-  // Apply on_play effects
-  s = applyOnPlayEffect(s, cardId, power, toRegion, log);
+  // Playing Changer of Fate cancels Narcotic Musk already in this region:
+  // release one Musk-controlled cultist per Musk card present here.
+  if (cardId === 'tenzen_changer_of_fate') {
+    const muskCount = s.regions[toRegion]!.chaosCards.filter(c => c?.cardId === 'lasha_narcotic_musk').length;
+    for (let m = 0; m < muskCount; m++) {
+      let released = false;
+      for (const op of s.activePowers) {
+        if (op === 'lasha') continue;
+        const muskFig = s.powers[op]!.followers.find(
+          f => f.controlledBy === 'lasha' && f.class === 'cultist' && f.controlSource !== 'rapture',
+        );
+        if (muskFig) {
+          s = log.apply(s, { type: 'narcotic_release', power: muskFig.power as Power, followerId: muskFig.id });
+          released = true;
+          break;
+        }
+      }
+      if (!released) break;
+    }
+  }
+
+  // Apply on_play effects (suppressed if Changer of Fate is already in this region)
+  if (!textCancelledByChanger) {
+    s = applyOnPlayEffect(s, cardId, power, toRegion, log);
+  }
 
   // Tenzen Fractals upgrade: summon Fractal for free when playing magic symbol card
   if (power === 'tenzen' && cardDef.hasMagicSymbol &&
@@ -150,7 +194,7 @@ export function applyPlayCard(
   }
 
   // Cards that require a follow-up choice pause summoning turn advancement
-  if (needsOnPlayChoice(cardId)) {
+  if (!textCancelledByChanger && needsOnPlayChoice(cardId)) {
     const hasValidTarget = hasOnPlayChoiceTarget(s, cardId, power, toRegion);
     if (hasValidTarget) {
       // If the play-card action bundles the choice (because there was only
@@ -184,8 +228,10 @@ function hasOnPlayChoiceTarget(
   const region = state.regions[regionId]!;
   switch (cardId) {
     case 'xarm_call_to_war':
-      // Any own figure on the board in a different region
-      return state.powers[power]!.followers.some(f => f.regionId !== null && f.regionId !== regionId);
+      // Any own (non-enthralled) figure on the board in a different region
+      return state.powers[power]!.followers.some(
+        f => f.regionId !== null && f.regionId !== regionId && (!f.controlledBy || f.controlledBy === power)
+      );
     case 'tenzen_teleport':
       return followersInRegion(state, regionId).some(f => f.class === 'cultist' || f.class === 'warrior');
     case 'tenzen_the_meddling_of_rats':
@@ -196,7 +242,7 @@ function hasOnPlayChoiceTarget(
         followersInRegion(state, regionId, p).length > 0,
       );
     case 'tenzen_fate_shield':
-      return followersInRegion(state, regionId, power).length > 0;
+      return followersInRegion(state, regionId, power).some(f => !f.protected);
     case 'lasha_hidden_influence':
       return region.tokens.some(t => t === 'peasant' || t === 'hero' || t === 'noble');
     case 'lasha_narcotic_musk':
@@ -295,17 +341,16 @@ export function getFollowerCost(
   if (power === 'gormen' && cls === 'cultist' &&
       state.powers['gormen']!.upgradesInPlay.includes('gormen_plaguecarriers_up')) {
     const gp = state.powers['gormen']!;
-    const hasOtherFigures = gp.followers.some(
-      f => f.regionId === toRegion && f.id !== followerId
+    const hasOtherFigures = followersInRegion(state, toRegion, 'gormen').some(
+      f => f.id !== followerId
     );
     const alreadyUsedFree = (gp.freeRedeployIds ?? []).includes(followerId);
     if (!hasOtherFigures && !alreadyUsedFree) cost = 0;
   }
 
-  // Stasis Web: +2 for non-Tenzen in regions with Stasis Web card
-  const region = state.regions[toRegion]!;
-  if (power !== 'tenzen' && region.chaosCards.some(c => c?.cardId === 'tenzen_stasis_web')) {
-    cost += 2;
+  // Stasis Web: +2 per active copy for non-Tenzen (cancelled by Changer of Fate)
+  if (power !== 'tenzen') {
+    cost += 2 * countRegionCard(state, toRegion, 'tenzen_stasis_web');
   }
 
   return cost;
@@ -315,15 +360,15 @@ export function getCardCost(state: GameState, power: Power, cardId: string, toRe
   const def = CARD_BY_ID[cardId]!;
   let cost = def.cost;
 
-  // Lasha Debauched Court: -3 if region has 3+ corruption tokens
-  if (cardId === 'lasha_debauched_royalty') {
+  // Lasha Debauched Court: -3 if region has 3+ corruption tokens (cancelled by Changer of Fate)
+  if (cardId === 'lasha_debauched_royalty' && !hasChangerOfFate(state, toRegion)) {
     const totalCorr = Object.values(state.regions[toRegion]!.corruptionTokens).reduce((a, b) => a + b, 0);
     if (totalCorr >= 3) cost = Math.max(0, cost - 3);
   }
 
-  // Stasis Web: +2 for non-Tenzen
-  if (power !== 'tenzen' && state.regions[toRegion]!.chaosCards.some(c => c?.cardId === 'tenzen_stasis_web')) {
-    cost += 2;
+  // Stasis Web: +2 per active copy for non-Tenzen (cancelled by Changer of Fate)
+  if (power !== 'tenzen') {
+    cost += 2 * countRegionCard(state, toRegion, 'tenzen_stasis_web');
   }
 
   return cost;
@@ -407,7 +452,9 @@ function applyOnPlayEffect(
       break;
     }
     case 'lasha_depraved_infiltration': {
-      s = log.apply(s, { type: 'card_effect', subtype: 'depraved_infiltration', regionId });
+      if (!isRuined(s.regions[regionId]!) && !isWarCryActive(s, regionId)) {
+        s = log.apply(s, { type: 'card_effect', subtype: 'depraved_infiltration', regionId });
+      }
       break;
     }
     case 'lasha_debauched_royalty': {
@@ -468,9 +515,10 @@ export function applyCardOnPlayChoice(
       if (figure && (figure.class === 'cultist' || figure.class === 'warrior') && toRegion !== regionId) {
         s = log.apply(s, { type: 'card_effect', subtype: 'teleport', power, targetPower: figure.power, followerId, followerClass: figure.class, fromRegion: regionId, toRegion });
 
-        // Tenzen Apprentice upgrade: carry chaos stone when teleporting a cultist
+        // Tenzen Apprentice upgrade: carry chaos stone when teleporting a cultist to a non-ruined region
         if (carry !== undefined && figure.power === 'tenzen' && figure.class === 'cultist' &&
             s.powers['tenzen']!.upgradesInPlay.includes('tenzen_apprentices_up') &&
+            !isRuined(s.regions[toRegion]!) &&
             s.regions[regionId]!.tokens.includes('chaos_stone')) {
           s = log.apply(s, { type: 'apprentice_choice', followerId, fromRegion: regionId, toRegion, carry });
         }
@@ -517,7 +565,7 @@ export function applyCardOnPlayChoice(
     // Chosen figure cannot be killed in battle this round
     case 'tenzen_fate_shield': {
       const followerId = choices['followerId'] as string;
-      const figure = followersInRegion(s, regionId).find(f => f.id === followerId);
+      const figure = followersInRegion(s, regionId).find(f => f.id === followerId && !f.protected);
       if (figure) {
         s = log.apply(s, { type: 'card_effect', subtype: 'fate_shield', followerId });
       }
@@ -525,12 +573,12 @@ export function applyCardOnPlayChoice(
     }
 
     // ── Lasha: Invisible Hand ─────────────────────────────────────────────────
-    // Move a Peasant, Hero, or Noble token from this region to any other region
+    // Move a Peasant, Hero, or Noble token from this region to any other non-ruined region
     case 'lasha_hidden_influence': {
       const token = choices['token'] as TokenType;
       const fromRegion = (choices['fromRegion'] as RegionId | undefined) ?? regionId;
       const toRegion = choices['toRegion'] as RegionId;
-      if (['peasant', 'hero', 'noble'].includes(token) && fromRegion !== toRegion) {
+      if (['peasant', 'hero', 'noble'].includes(token) && fromRegion !== toRegion && !isRuined(s.regions[toRegion]!)) {
         const srcTokens = s.regions[fromRegion]!.tokens;
         if (srcTokens.includes(token)) {
           s = log.apply(s, { type: 'card_effect', subtype: 'hidden_influence', tokenType: token, fromRegion, toRegion });

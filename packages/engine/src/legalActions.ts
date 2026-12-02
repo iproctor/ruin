@@ -6,10 +6,10 @@ import type {
   DialPlaceTokenAction, DialRemoveCorruptionAction, DialRemoveWorldTokenAction,
   HeroRemovalAction, RaptureChoiceAction, WorldCardEffectAction,
 } from './types.js';
-import { REGION_ORDER, CARD_BY_ID, UPGRADES, ADJACENCY, FOLLOWERS } from './constants.js';
+import { REGION_ORDER, CARD_BY_ID, UPGRADES, UPGRADE_BY_ID, ADJACENCY, FOLLOWERS } from './constants.js';
 import {
   legalPlacementRegions, cardSlotsAvailable, isRuined, isWorldCardActive,
-  followersInRegion,
+  followersInRegion, countRegionCard, isWarCryActive,
 } from './helpers.js';
 import { getWorldChoiceRegions } from './phases/world.js';
 import { getFollowerCost, getCardCost } from './phases/summoning.js';
@@ -107,7 +107,10 @@ export function getLegalActions(state: GameState, power: Power): Action[] {
       const ctx = state.pendingAction.context;
       const regionId = ctx['regionId'] as RegionId;
       const candidateIds = (ctx['candidateIds'] as string[]) ?? [];
-      return candidateIds.map(id => ({
+      const candidateSet = new Set(candidateIds);
+      const figs = followersInRegion(state, regionId).filter(f => candidateSet.has(f.id));
+      const deduped = figs.length > 0 ? dedupFollowersForChoice(state, figs).map(f => f.id) : candidateIds;
+      return deduped.map(id => ({
         kind: 'rapture_choice',
         power: 'lasha',
         regionId,
@@ -260,7 +263,7 @@ export function getLegalActions(state: GameState, power: Power): Action[] {
       if (cardId === 'eastern_armistice') {
         const regionId = state.pendingAction.context['regionId'] as RegionId | undefined;
         if (!regionId || !state.regions[regionId]) return [];
-        return followersInRegion(state, regionId, power).map(f => ({
+        return dedupFollowersForChoice(state, followersInRegion(state, regionId, power)).map(f => ({
           kind: 'world_card_effect' as const,
           power,
           cardId,
@@ -307,14 +310,24 @@ export function enumerateBattleHitStrategies(state: GameState, power: Power): Ba
     const ctrl = f.controlledBy ?? f.power;
     if (ctrl === power || f.tipped || f.protected) continue;
     const def = effectiveDefense(state, regionId, f, power);
-    const stats = FOLLOWERS[f.power as import('./types.js').Power]?.[f.class]?.base;
+    const fDef = FOLLOWERS[f.power as import('./types.js').Power]?.[f.class];
+    const ownerUpgrades = state.powers[f.power]?.upgradesInPlay ?? [];
+    const upgraded = fDef && ownerUpgrades.some(uid => {
+      const u = UPGRADE_BY_ID[uid];
+      return u && u.upgradeType === f.class;
+    });
+    const stats = upgraded ? fDef?.upgraded : fDef?.base;
     annotated.push({ id: f.id, cls: f.class, def, atk: stats?.attack ?? 0 });
   }
 
+  const defById = new Map(annotated.map(a => [a.id, a.def]));
   const actions: BattleHitAssignmentAction[] = [];
   const seen = new Set<string>();
 
-  const add = (ids: string[], peasants = 0): void => {
+  const addWithLeftoverPeasants = (ids: string[]): void => {
+    let spent = 0;
+    for (const id of ids) spent += defById.get(id) ?? 0;
+    const peasants = Math.min(Math.max(0, hitsRemaining - spent), peasantsAvailable);
     const key = [...ids].sort().join(',') + '|' + peasants;
     if (seen.has(key)) return;
     seen.add(key);
@@ -329,31 +342,35 @@ export function enumerateBattleHitStrategies(state: GameState, power: Power): Ba
     ...annotated.filter(a => a.cls !== 'cultist').sort((a, b) => a.def - b.def),
   ];
   const cultistKills = greedyKill(cultistFirst, hitsRemaining);
-  if (cultistKills.length > 0) add(cultistKills);
+  if (cultistKills.length > 0) addWithLeftoverPeasants(cultistKills);
 
   // Strategy 2: highest attack first
   const attackFirst = annotated.slice().sort((a, b) => b.atk - a.atk || a.def - b.def);
   const attackKills = greedyKill(attackFirst, hitsRemaining);
-  if (attackKills.length > 0) add(attackKills);
+  if (attackKills.length > 0) addWithLeftoverPeasants(attackKills);
 
   // Strategy 3: most kills (cheapest def first)
   const countFirst = annotated.slice().sort((a, b) => a.def - b.def);
   const countKills = greedyKill(countFirst, hitsRemaining);
-  if (countKills.length > 0) {
-    // Build a defense lookup once so we don't do an O(n) find per kill.
-    let spent = 0;
-    const killSet = new Set(countKills);
-    for (let i = 0; i < annotated.length; i++) {
-      if (killSet.has(annotated[i]!.id)) spent += annotated[i]!.def;
-    }
-    const peasants = Math.min(hitsRemaining - spent, peasantsAvailable);
-    add(countKills, peasants);
-  }
+  if (countKills.length > 0) addWithLeftoverPeasants(countKills);
 
   // If no enemy figures can be killed but peasants are available, must take peasants
   if (actions.length === 0 && peasantsAvailable > 0) {
-    const peasants = Math.min(hitsRemaining, peasantsAvailable);
-    add([], peasants);
+    addWithLeftoverPeasants([]);
+  }
+
+  // War Frenzy partial hits: when no kill and no peasant is available, assign partial
+  // hits to the highest-attack (or cheapest-def) enemy figure so hits carry over.
+  const isWarFrenzy = Boolean(ctx['isWarFrenzy']);
+  if (actions.length === 0 && isWarFrenzy && hitsRemaining > 0 && annotated.length > 0) {
+    const target = annotated.slice().sort((a, b) => b.atk - a.atk || a.def - b.def)[0]!;
+    actions.push({
+      kind: 'battle_hit_assignment',
+      power,
+      regionId,
+      followerIds: [],
+      warFrenzyPartialHits: [{ followerId: target.id, hits: hitsRemaining }],
+    });
   }
 
   if (actions.length === 0) {
@@ -391,8 +408,9 @@ function getSummoningActions(state: GameState, power: Power): Action[] {
   type Candidate = { followerId: string; toRegion: RegionId; cost: number; key: string };
   const candidates: Candidate[] = [];
 
+  const freeRedeploySet = new Set(p.freeRedeployIds ?? []);
   const makeKey = (f: typeof p.followers[0], toRegion: RegionId) =>
-    `${f.class}|${f.regionId ?? 'R'}|${toRegion}|${f.protected ? 1 : 0}|${f.controlledBy ?? ''}`;
+    `${f.class}|${f.regionId ?? 'R'}|${toRegion}|${f.protected ? 1 : 0}|${f.controlledBy ?? ''}|${freeRedeploySet.has(f.id) ? 1 : 0}`;
 
   // Reserve figures
   for (const follower of p.followers) {
@@ -409,9 +427,7 @@ function getSummoningActions(state: GameState, power: Power): Action[] {
     if (follower.regionId === null) continue;
     if (follower.controlledBy && follower.controlledBy !== power) continue;
     const currentRegion = follower.regionId;
-    const hasKillingGround = state.regions[currentRegion]!.chaosCards.some(
-      c => c?.cardId === 'xarm_carnage_trap'
-    );
+    const hasKillingGround = countRegionCard(state, currentRegion, 'xarm_carnage_trap') > 0;
     if (hasKillingGround && (follower.controlledBy ?? follower.power) !== 'xarm') continue;
 
     let legalRegionsForMove = moveCache.get(currentRegion);
@@ -436,9 +452,7 @@ function getSummoningActions(state: GameState, power: Power): Action[] {
       if (follower.regionId === null) continue;
       if ((follower.controlledBy ?? follower.power) !== power) continue;
       const currentRegion = follower.regionId;
-      const hasKillingGround = state.regions[currentRegion]!.chaosCards.some(
-        c => c?.cardId === 'xarm_carnage_trap'
-      );
+      const hasKillingGround = countRegionCard(state, currentRegion, 'xarm_carnage_trap') > 0;
       if (hasKillingGround && power !== 'xarm') continue;
 
       const movableRegions = legalPlacementRegions(state, power, follower.id);
@@ -554,31 +568,29 @@ export function sampleLegalSummoningAction(
     if (rng() * count < 1) chosen = a;
   };
 
-  // Group freely-movable figures by (class, regionId|null). Figures in the
-  // same group are equivalent for action selection — cost depends on class
-  // and destination, not which specific follower ID. Check cost once per
-  // (class, destination), then weight the reservoir sample by group size.
-  type FigureGroup = { cls: string; ids: string[]; regionId: RegionId | null };
+  // Group freely-movable figures by (class, regionId|null, freeRedeployUsed).
+  // Figures in the same group have identical cost to every destination.
+  type FigureGroup = { cls: string; ids: string[]; regionId: RegionId | null; freeUsed: 0 | 1 };
+  const freeRedeploySet = new Set(p.freeRedeployIds ?? []);
   const groups: FigureGroup[] = [];
   const groupKey = new Map<string, FigureGroup>();
   for (const f of p.followers) {
     if (f.controlledBy && f.controlledBy !== power) continue;
     if (f.regionId !== null) {
-      const hasKillingGround = state.regions[f.regionId]!.chaosCards.some(
-        c => c?.cardId === 'xarm_carnage_trap',
-      );
+      const hasKillingGround = countRegionCard(state, f.regionId, 'xarm_carnage_trap') > 0;
       if (hasKillingGround && (f.controlledBy ?? f.power) !== 'xarm') continue;
     }
-    const k = `${f.class}|${f.regionId ?? 'R'}`;
+    const freeUsed: 0 | 1 = freeRedeploySet.has(f.id) ? 1 : 0;
+    const k = `${f.class}|${f.regionId ?? 'R'}|${freeUsed}`;
     let g = groupKey.get(k);
-    if (!g) { g = { cls: f.class, ids: [], regionId: f.regionId }; groupKey.set(k, g); groups.push(g); }
+    if (!g) { g = { cls: f.class, ids: [], regionId: f.regionId, freeUsed }; groupKey.set(k, g); groups.push(g); }
     g.ids.push(f.id);
   }
 
-  // Flat cost cache: 3 classes × 9 regions. -1 = not computed yet.
-  const costArr = new Int8Array(27).fill(-1);
-  const getCost = (cls: string, clsIdx: number, repId: string, toRegionIdx: number, toRegion: RegionId): number => {
-    const idx = clsIdx * 9 + toRegionIdx;
+  // Flat cost cache: 2 freeUsed states × 3 classes × 9 regions = 54. -1 = not computed yet.
+  const costArr = new Int8Array(54).fill(-1);
+  const getCost = (cls: string, clsIdx: number, freeUsed: 0 | 1, repId: string, toRegionIdx: number, toRegion: RegionId): number => {
+    const idx = (freeUsed * 3 + clsIdx) * 9 + toRegionIdx;
     let c = costArr[idx]!;
     if (c === -1) {
       c = getFollowerCost(state, power, cls as 'cultist' | 'warrior' | 'incarnation', repId, toRegion);
@@ -599,7 +611,7 @@ export function sampleLegalSummoningAction(
 
     if (g.regionId === null) {
       for (const regionId of legalRegions) {
-        if (p.powerPoints < getCost(g.cls, clsIdx, repId, REGION_IDX[regionId]!, regionId)) continue;
+        if (p.powerPoints < getCost(g.cls, clsIdx, g.freeUsed, repId, REGION_IDX[regionId]!, regionId)) continue;
         count += n;
         if (rng() * count < n) { chosenGroup = g; chosenRegion = regionId; }
       }
@@ -614,7 +626,7 @@ export function sampleLegalSummoningAction(
       }
       for (const regionId of legalRegionsForMove) {
         if (regionId === currentRegion) continue;
-        if (p.powerPoints < getCost(g.cls, clsIdx, repId, REGION_IDX[regionId]!, regionId)) continue;
+        if (p.powerPoints < getCost(g.cls, clsIdx, g.freeUsed, repId, REGION_IDX[regionId]!, regionId)) continue;
         count += n;
         if (rng() * count < n) { chosenGroup = g; chosenRegion = regionId; }
       }
@@ -630,9 +642,7 @@ export function sampleLegalSummoningAction(
       if (follower.regionId === null) continue;
       if ((follower.controlledBy ?? follower.power) !== power) continue;
       const currentRegion = follower.regionId;
-      const hasKillingGround = state.regions[currentRegion]!.chaosCards.some(
-        c => c?.cardId === 'xarm_carnage_trap',
-      );
+      const hasKillingGround = countRegionCard(state, currentRegion, 'xarm_carnage_trap') > 0;
       if (hasKillingGround && power !== 'xarm') continue;
 
       const movableRegions = legalPlacementRegions(state, power, follower.id);
@@ -728,14 +738,25 @@ function uniqueOnPlayChoice(
   regionId: RegionId,
 ): Record<string, unknown> | null {
   switch (cardId) {
+    case 'xarm_call_to_war': {
+      const moveable = state.powers[power]!.followers.filter(
+        f => f.regionId !== null && f.regionId !== regionId && (!f.controlledBy || f.controlledBy === power)
+      );
+      return moveable.length === 1 ? { followerIds: [moveable[0]!.id] } : null;
+    }
     case 'tenzen_the_meddling_of_rats': {
       const opponents = state.activePowers.filter(p =>
         p !== power && followersInRegion(state, regionId, p).length > 0,
       );
-      return opponents.length === 1 ? { targetPower: opponents[0] } : null;
+      const withCards = opponents.filter(p => (state.powers[p]?.hand.length ?? 0) > 0);
+      const eligible = withCards.length > 0 ? withCards : opponents;
+      return eligible.length === 1 ? { targetPower: eligible[0] } : null;
     }
     case 'tenzen_fate_shield': {
-      const ownFigures = dedupFollowersForChoice(state, followersInRegion(state, regionId, power));
+      const ownFigures = dedupFollowersForChoice(
+        state,
+        followersInRegion(state, regionId, power).filter(f => !f.protected),
+      );
       return ownFigures.length === 1 ? { followerId: ownFigures[0]!.id } : null;
     }
     case 'lasha_narcotic_musk': {
@@ -780,8 +801,11 @@ function isCardPlayableInRegion(
         followersInRegion(state, regionId, p).length > 0
       );
     case 'tenzen_fate_shield':
-      // Playable in any region — on-play choice falls back to any own figure on board
-      return true;
+      // Requires an unprotected own figure in this region (applyCardOnPlayChoice only shields in regionId)
+      return followersInRegion(state, regionId, power).some(f => !f.protected);
+    case 'lasha_depraved_infiltration':
+      // War Cry blocks all corruption placement in this region
+      return !isWarCryActive(state, regionId);
     case 'lasha_narcotic_musk':
       // Requires an opponent cultist in the region
       return followersInRegion(state, regionId).some(f => f.class === 'cultist' && (f.controlledBy ?? f.power) !== power);
@@ -802,6 +826,7 @@ const TENZEN_KEEP_CARDS = new Set([
   'tenzen_teleport',          // move enemy attacker out
   'tenzen_changer_of_fate',   // nullify War Cry / War Frenzy
   'tenzen_fate_shield',       // protect a figure from death
+  'tenzen_siphon_power',      // 0-cost +1 PP tempo swing
 ]);
 
 function getTenzenDiscardActions(state: GameState): TenzenDiscardAction[] {
@@ -838,7 +863,7 @@ function getCorruptionHarvestActions(
 
   const targets = followersInRegion(state, regionId).filter(f => {
     const ctrl = f.controlledBy ?? f.power;
-    return ctrl !== 'gormen' && (f.class === 'cultist' || f.class === 'warrior');
+    return ctrl !== 'gormen' && (f.class === 'cultist' || f.class === 'warrior') && !f.tipped && !f.protected;
   });
 
   // Must kill exactly min(maxKills, targets). Only choice is WHICH targets.
@@ -862,23 +887,32 @@ function getCorruptionHarvestActions(
     }];
   }
 
-  // Generate all C(targets, killCount) combinations
+  // Generate unique multisets of equivalence classes so identical followers
+  // don't cause C(n, k) combinatorial blowup (up to 56× bloat).
+  const targetKeys = targets.map(f => {
+    const freeUsed = (state.powers[f.power]?.freeRedeployIds ?? []).includes(f.id) ? 1 : 0;
+    return `${f.power}|${f.controlledBy ?? f.power}|${f.class}|${freeUsed}`;
+  });
   const actions: import('./types.js').CorruptionHarvestChoiceAction[] = [];
-  function combo(start: number, chosen: string[]) {
-    if (chosen.length === killCount) {
+  const seenMultisets = new Set<string>();
+  function combo(start: number, chosenIds: string[], chosenKeys: string[]) {
+    if (chosenIds.length === killCount) {
+      const mkey = [...chosenKeys].sort().join(';');
+      if (seenMultisets.has(mkey)) return;
+      seenMultisets.add(mkey);
       actions.push({
         kind: 'corruption_harvest_choice',
         power: 'gormen',
         regionId,
-        followerIds: [...chosen],
+        followerIds: [...chosenIds],
       });
       return;
     }
     for (let i = start; i < targets.length; i++) {
-      combo(i + 1, [...chosen, targets[i]!.id]);
+      combo(i + 1, [...chosenIds, targets[i]!.id], [...chosenKeys, targetKeys[i]!]);
     }
   }
-  combo(0, []);
+  combo(0, [], []);
 
   return actions;
 }
@@ -898,16 +932,28 @@ function getCardOnPlayChoiceActions(
 
   switch (cardId) {
     case 'xarm_call_to_war': {
-      // Each own figure on board in a different (adjacent-connected) region
+      // Each own (non-enthralled) figure on board in a different region
       const moveable = state.powers[power]!.followers.filter(
-        f => f.regionId !== null && f.regionId !== regionId
+        f => f.regionId !== null && f.regionId !== regionId && (!f.controlledBy || f.controlledBy === power)
       );
-      // Return all subsets of up to 2 figures (simplified: individual + pairs)
+      const figKey = (f: FollowerInstance) => {
+        const freeUsed = (state.powers[f.power]?.freeRedeployIds ?? []).includes(f.id) ? 1 : 0;
+        return `${f.regionId}|${f.class}|${f.protected ? 1 : 0}|${freeUsed}`;
+      };
+      const seenChoices = new Set<string>();
       for (const f of moveable) {
+        const k = figKey(f);
+        if (seenChoices.has(k)) continue;
+        seenChoices.add(k);
         actions.push({ ...base, choices: { followerIds: [f.id] } });
       }
       for (let i = 0; i < moveable.length; i++) {
         for (let j = i + 1; j < moveable.length; j++) {
+          const k1 = figKey(moveable[i]!);
+          const k2 = figKey(moveable[j]!);
+          const pairKey = k1 <= k2 ? `${k1};${k2}` : `${k2};${k1}`;
+          if (seenChoices.has(pairKey)) continue;
+          seenChoices.add(pairKey);
           actions.push({ ...base, choices: { followerIds: [moveable[i]!.id, moveable[j]!.id] } });
         }
       }
@@ -922,10 +968,18 @@ function getCardOnPlayChoiceActions(
           f => f.class === 'cultist' || f.class === 'warrior'
         ),
       );
+      const hasApprentices = state.powers['tenzen']?.upgradesInPlay.includes('tenzen_apprentices_up') ?? false;
+      const srcHasStone = state.regions[regionId]!.tokens.includes('chaos_stone');
       for (const f of moveable) {
+        const canCarryBase = hasApprentices && srcHasStone && f.power === 'tenzen' && f.class === 'cultist';
         for (const dest of REGION_ORDER) {
           if (dest !== regionId) {
-            actions.push({ ...base, choices: { followerId: f.id, toRegion: dest } });
+            if (canCarryBase && !isRuined(state.regions[dest]!)) {
+              actions.push({ ...base, choices: { followerId: f.id, toRegion: dest, carry: true } });
+              actions.push({ ...base, choices: { followerId: f.id, toRegion: dest, carry: false } });
+            } else {
+              actions.push({ ...base, choices: { followerId: f.id, toRegion: dest } });
+            }
           }
         }
       }
@@ -934,24 +988,26 @@ function getCardOnPlayChoiceActions(
 
     case 'tenzen_the_meddling_of_rats': {
       // Per card text: must target an opponent WITH FIGURES IN THIS REGION.
+      // Prefer opponents who actually have cards in hand (avoid wasting the card
+      // on an empty-handed opponent when another opponent here holds cards).
       const opponents = state.activePowers.filter(p =>
         p !== power && followersInRegion(state, regionId, p).length > 0,
       );
-      for (const targetPower of opponents) {
+      const withCards = opponents.filter(p => (state.powers[p]?.hand.length ?? 0) > 0);
+      const eligible = withCards.length > 0 ? withCards : opponents;
+      for (const targetPower of eligible) {
         actions.push({ ...base, choices: { targetPower } });
       }
       break;
     }
 
     case 'tenzen_fate_shield': {
-      const ownFigures = dedupFollowersForChoice(state, followersInRegion(state, regionId, power));
+      const ownFigures = dedupFollowersForChoice(
+        state,
+        followersInRegion(state, regionId, power).filter(f => !f.protected),
+      );
       for (const f of ownFigures) {
         actions.push({ ...base, choices: { followerId: f.id } });
-      }
-      // Fallback: protect first own figure anywhere on board
-      if (actions.length === 0) {
-        const anyOwn = state.powers[power]!.followers.find(f => f.regionId !== null);
-        if (anyOwn) actions.push({ ...base, choices: { followerId: anyOwn.id } });
       }
       break;
     }
@@ -963,7 +1019,7 @@ function getCardOnPlayChoiceActions(
       );
       for (const token of moveable) {
         for (const dest of REGION_ORDER) {
-          if (dest !== regionId) {
+          if (dest !== regionId && !isRuined(state.regions[dest]!)) {
             actions.push({ ...base, choices: { token, fromRegion: regionId, toRegion: dest } });
           }
         }

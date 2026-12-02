@@ -209,6 +209,7 @@ export class Mlp {
       && this.layers.length === 3
       && this.layers[0]!.activation === 'relu'
       && this.layers[1]!.activation === 'relu'
+      && (this.layers[2]!.outDim !== 2 || this.layers[2]!.activation === 'softmax')
       && this.policyChain.length <= 1
       && (this.perPowerPolicyHeads === null || this.perPowerPolicyHeads.size === 0)
     );
@@ -226,6 +227,11 @@ export class Mlp {
         bf16.valueOnly(W1h, b1, W2h, b2, Wv, bv, input, h1Buf, h2Buf, valueOut, inDim, h1, h2, valueDim)
       ) as NativeMlpValueOnly;
     }
+  }
+
+  /** Release any native C-heap resources held by this model. */
+  dispose(): void {
+    // Plain JS/bf16 MLP holds only JS TypedArrays — nothing to free.
   }
 
   /**
@@ -515,6 +521,12 @@ function flattenParam(v: number[] | number[][]): Float32Array {
   return arr;
 }
 
+const graphRegionFinalizer = new FinalizationRegistry<{ destroy: (h: unknown) => void; handle: unknown }>(
+  ({ destroy, handle }) => {
+    try { destroy(handle); } catch { /* ignore */ }
+  },
+);
+
 function lnLreluInplace(x: Float32Array, off: number, gamma: Float32Array, beta: Float32Array, n: number, slope: number): void {
   let mean = 0;
   for (let i = 0; i < n; i++) mean += x[off + i]!;
@@ -639,10 +651,27 @@ class GraphRegionMlp {
         packed.set(arr, off);
         off += arr.length;
       }
-      this.nativeHandle = this.native.create(
+      const handle = this.native.create(
         D, DK, this.rf, this.gf, this.slope,
         this.ridx, this.gidx, this.adj, this.adjNorm, packed,
       );
+      this.nativeHandle = handle;
+      if (handle !== null) {
+        graphRegionFinalizer.register(
+          this,
+          { destroy: this.native.destroy, handle },
+          this,
+        );
+      }
+    }
+  }
+
+  dispose(): void {
+    if (this.native !== null && this.nativeHandle !== null) {
+      const handle = this.nativeHandle;
+      this.nativeHandle = null;
+      graphRegionFinalizer.unregister(this);
+      this.native.destroy(handle);
     }
   }
 

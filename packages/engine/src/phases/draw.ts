@@ -13,8 +13,9 @@ export function beginDrawPhase(state: GameState): { state: GameState; log: GameL
   if (s.activePowers.includes('tenzen')) {
     const tenzen = s.powers['tenzen']!;
     const drawTarget = getTenzenDrawTarget(s);
-    if (tenzen.hand.length >= 1) {
-      // Tenzen may want to discard first — always prompt if they have cards
+    if (tenzen.hand.length >= 1 && tenzen.hand.length <= drawTarget) {
+      // Tenzen may discard 1 card before drawing up to drawTarget; skip if hand
+      // already exceeds drawTarget (discarding would yield 0 draws).
       s = log.apply(s, { type: 'awaiting_action', power: 'tenzen', actionKind: 'tenzen_discard', context: { drawTarget }, description: 'Draw phase: waiting for Tenzen discard choice.' });
       return { state: s, log };
     }

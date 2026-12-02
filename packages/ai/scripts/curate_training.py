@@ -227,8 +227,11 @@ def main() -> int:
         ("near_ruin", 0.12),
     ]
     for name, frac in strata:
+        headroom = max_samples - len(chosen)
+        if headroom <= 0:
+            break
         candidates = [i for i, info in enumerate(infos) if info[name] and info["complete"]]
-        for i in choose_balanced(candidates, infos, int(max_samples * frac), chosen, rng):
+        for i in choose_balanced(candidates, infos, min(int(max_samples * frac), headroom), chosen, rng):
             chosen.add(i)
 
     # Fill the remainder from complete rows, balanced across powers and rounds.
@@ -253,10 +256,9 @@ def main() -> int:
             keys = [q for q in keys if by_round_power[q]]
             cursor += 1
 
-    # If the input is all legacy/incomplete or quotas could not fill, use any
-    # remaining rows deterministically rather than silently shrinking too much.
+    # Never inject incomplete/crashed rows — fill only from remaining complete rows.
     if len(chosen) < max_samples:
-        rest = [i for i in range(n) if i not in chosen]
+        rest = [i for i in range(n) if i not in chosen and infos[i]["complete"]]
         rng.shuffle(rest)
         chosen.update(rest[:max_samples - len(chosen)])
 

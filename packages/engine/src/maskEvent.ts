@@ -15,9 +15,9 @@ export function maskEvent(event: GameEvent, viewerPower: Power | null): GameEven
   const isOwn = (power: Power) => power === viewerPower;
 
   switch (event.type) {
-    // Card draws: mask cardId for non-owner
+    // Card draws: mask cardId and deck/discard contents for non-owner
     case 'card_drawn':
-      if (!isOwn(event.power)) return { ...event, cardId: '?' };
+      if (!isOwn(event.power)) return { ...event, cardId: '?', deckIds: [], discardIds: [] };
       return event;
 
     // Power draw: mask drawn card IDs and deck/discard for non-owner

@@ -2,7 +2,7 @@ import type { GameState, RegionId, TokenType, WorldChoiceAction, CompanionWorldP
 import { WORLD_CARD_BY_ID, ADJACENCY, REGION_ORDER, REGIONS } from '../constants.js';
 import { GameLog } from '../gameLog.js';
 import {
-  lowestThreatPower,
+  lowestThreatPower, isRuined,
 } from '../helpers.js';
 
 /**
@@ -51,8 +51,16 @@ export function getWorldChoiceRegions(state: GameState, cardId: string): RegionI
  *  Otherwise, fully resolves and advances to the draw phase. */
 export function resolveWorldPhase(state: GameState): { state: GameState; log: GameLog } {
   const log = new GameLog();
-  // Clear previous round's discard card
-  let s: GameState = { ...state, worldTrack: { ...state.worldTrack, discardCard: null } };
+  // Clear previous round's (or accelerating_doom's) discard card via event so
+  // event-sourcing replay stays identical even on double-draw world phases.
+  let s: GameState = state.worldTrack.discardCard !== null
+    ? log.apply(state, {
+        type: 'world_track_update',
+        slot1: state.worldTrack.slot1,
+        slot2: state.worldTrack.slot2,
+        discardCard: null,
+      })
+    : state;
 
   if (s.worldDeck.length === 0) {
     // Deck exhausted — end condition handled by victory checker
@@ -119,7 +127,12 @@ export function resolveWorldPhase(state: GameState): { state: GameState; log: Ga
 
   // Place card on track (or discard)
   s = placeOnTrackOrDiscard(s, cardId!, log);
-  s = advanceToDrawPhase(s);
+  if (cardId === 'accelerating_doom') {
+    // Draw a second World card immediately — autoAdvance re-runs resolveWorldPhase.
+    s = { ...s, phase: 'world', pendingAction: null };
+  } else {
+    s = advanceToDrawPhase(s);
+  }
   return { state: s, log };
 }
 
@@ -180,7 +193,11 @@ export function applyCompanionWorldPick(
   }
 
   s = placeOnTrackOrDiscard(s, cardId, log);
-  s = advanceToDrawPhase(s);
+  if (cardId === 'accelerating_doom') {
+    s = { ...s, phase: 'world', pendingAction: null };
+  } else {
+    s = advanceToDrawPhase(s);
+  }
   return { state: s, log };
 }
 
@@ -196,7 +213,11 @@ export function applyWorldChoice(state: GameState, action: WorldChoiceAction): {
   s = result.state;
 
   s = placeOnTrackOrDiscard(s, cardId, log);
-  s = advanceToDrawPhase(s);
+  if (cardId === 'accelerating_doom') {
+    s = { ...s, phase: 'world', pendingAction: null };
+  } else {
+    s = advanceToDrawPhase(s);
+  }
   return { state: s, log };
 }
 
@@ -319,7 +340,12 @@ function placeOnTrackOrDiscard(state: GameState, cardId: string, log: GameLog): 
   if (!def || def.timing === 'discard') {
     return log.apply(state, { type: 'world_track_update', slot1: state.worldTrack.slot1, slot2: state.worldTrack.slot2, discardCard: cardId });
   }
-  return log.apply(state, { type: 'world_track_update', slot1: cardId, slot2: state.worldTrack.slot1 });
+  return log.apply(state, {
+    type: 'world_track_update',
+    slot1: cardId,
+    slot2: state.worldTrack.slot1 ?? state.worldTrack.slot2,
+    discardCard: null,
+  });
 }
 
 function advanceToDrawPhase(state: GameState): GameState {
@@ -445,10 +471,12 @@ function applyWorldCardImmediate(
     }
 
     case 'forward_scouts': {
-      // Place Hero on a region (or adjacent) with Chaos Stone — auto-pick first match or choice
+      // Place Ratmen on a non-ruined region (or adjacent) with Chaos Stone
       const eligible = REGION_ORDER.filter(r =>
-        s.regions[r]!.tokens.includes('chaos_stone') ||
-        (ADJACENCY[r] ?? []).some(adj => s.regions[adj]!.tokens.includes('chaos_stone'))
+        !isRuined(s.regions[r]!) && (
+          s.regions[r]!.tokens.includes('chaos_stone') ||
+          (ADJACENCY[r] ?? []).some(adj => s.regions[adj]!.tokens.includes('chaos_stone'))
+        )
       );
       if (eligible.length === 0) {
         log.emit({ type: 'world_card_effect', subtype: 'forward_scouts_empty' });
@@ -569,6 +597,7 @@ function applyWorldCardChoice(
 }
 
 function addTokenIfAvailable(state: GameState, regionId: RegionId, token: TokenType, log: GameLog): GameState {
+  if (isRuined(state.regions[regionId]!)) return state;
   if (state.tokenSupply[token] <= 0) {
     log.emit({ type: 'token_supply_exhausted', tokenType: token });
     return state;

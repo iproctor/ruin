@@ -16,7 +16,7 @@ import {
   type GameState, type Action, type Power, type GameEvent,
 } from '@ruin/engine';
 import { CARD_BY_ID } from '@ruin/engine';
-import { runMcts, greedyAction, loadModelForPower, loadPolicyModelForPower, type ModelJson } from '@ruin/ai';
+import { runMcts, greedyAction, loadModelForPower, loadPolicyModelForPower, MCTS_SUBACTION_KINDS, type ModelJson } from '@ruin/ai';
 
 const args = process.argv.slice(2);
 function getArg(flag: string, fallback: string): string {
@@ -71,11 +71,7 @@ for (const kv of policyLineupArg.split(',').filter(Boolean)) {
   loadPolicyModelForPower(p, JSON.parse(fs.readFileSync(path.resolve(f), 'utf-8')) as ModelJson);
 }
 
-const SUB = new Set([
-  'battle_hit_assignment', 'tenzen_discard', 'dial_place_token', 'dial_remove_corruption',
-  'dial_remove_world_token', 'upgrade_choice', 'world_choice', 'hero_removal',
-  'corruption_harvest_choice', 'card_on_play_choice',
-]);
+const SUB = MCTS_SUBACTION_KINDS;
 
 interface Act {
   round: number; power: Power; kind: 'summon' | 'card' | 'pass';

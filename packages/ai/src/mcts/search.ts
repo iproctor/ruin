@@ -4,13 +4,37 @@ import {
   sampleLegalSummoningAction, CORRUPTION_RUIN_THRESHOLD,
 } from '@ruin/engine';
 import { appendFileSync, statSync } from 'node:fs';
-import { type MctsNode, type QBounds, createNode, ucb1, puct, puctForUntriedAction, childQBounds } from './node.js';
+import { type MctsNode, type QBounds, createNode, ucb1, puct, puctForUntriedAction, childQBounds, childEffectiveQ } from './node.js';
 import { filterPointlessActions, isZeroCostCardPlay, isUrgentRetreatFromXarm } from './filter-actions.js';
 import { enumerateKillActions } from './hit-allocation.js';
 import {
   policyForState, modelForPowerLoaded, evaluateAllPowersLearned, evaluateAllPowersAndPolicyLearned, hasModel,
 } from '../learn/evaluator.js';
 import { canonicalActionIndex, canonicalActionIndexForDim } from '../learn/action-canon.js';
+
+// ─── Canonical MCTS ActionKind sets (shared across collect, bench, server) ───
+
+export const MCTS_SUBACTION_KINDS: ReadonlySet<string> = new Set([
+  'battle_hit_assignment',
+  'tenzen_discard',
+  'tenzen_apprentice_choice',
+  'rapture_choice',
+  'dial_place_token',
+  'dial_remove_corruption',
+  'dial_remove_world_token',
+  'upgrade_choice',
+  'world_choice',
+  'world_card_effect',
+  'hero_removal',
+  'corruption_harvest_choice',
+  'card_on_play_choice',
+  'forced_discard',
+]);
+
+export const MCTS_ACTION_KINDS: ReadonlySet<string> = new Set([
+  'summoning_action',
+  ...MCTS_SUBACTION_KINDS,
+]);
 
 // ─── Configuration ────────────────────────────────────────────────────────────
 
@@ -296,6 +320,7 @@ function makeForcedRootVisits(
   noisePriors: ((action: Action) => number) | null,
   maxIterations: number,
   options?: MctsOptions,
+  treeDivisor: number = 1,
 ): ((action: Action) => number) | null {
   if (!noisePriors || options?.forcedPlayouts === false) return null;
 
@@ -306,14 +331,15 @@ function makeForcedRootVisits(
   const maxVisits = cfg.maxVisits ?? DEFAULT_FORCED_PLAYOUT_MAX;
   const minNoisePrior = cfg.minNoisePrior ?? DEFAULT_FORCED_PLAYOUT_MIN_NOISE;
   const budgetScale = Math.sqrt(Math.max(1, maxIterations));
+  const div = Math.max(1, treeDivisor);
 
   return (action: Action): number => {
     const noisePrior = noisePriors(action);
     if (!(noisePrior >= minNoisePrior) || factor <= 0 || maxVisits <= 0) return 0;
-    const quota = Math.floor(factor * budgetScale * noisePrior);
-    // A one-visit quota is indistinguishable from ordinary first expansion
-    // and is pruned from the policy target anyway; only force meaningful probes.
-    return quota >= 2 ? Math.min(maxVisits, quota) : 0;
+    const totalQuota = Math.min(maxVisits, Math.floor(factor * budgetScale * noisePrior));
+    if (totalQuota < 2) return 0;
+    const perTreeQuota = Math.floor(totalQuota / div);
+    return perTreeQuota >= 1 ? perTreeQuota : 0;
   };
 }
 
@@ -401,6 +427,7 @@ type MctsRunResult =
       priors: ((a: Action) => number) | null;
       cleanPriors: ((a: Action) => number) | null;
       forcedRootVisits: ((a: Action) => number) | null;
+      forcedVisitsSpent: Map<Action, number>;
       usePuct: boolean;
       iteration: number;
       elapsed: number;
@@ -462,12 +489,12 @@ function runMctsCore(
   );
   const t0 = Date.now();
   if (options?.sharedTreeDeterminize) {
-    const forcedRootVisits = makeForcedRootVisits(rootPriorInfo?.noisePriors ?? null, maxIterations, options);
+    const forcedRootVisits = makeForcedRootVisits(rootPriorInfo?.noisePriors ?? null, maxIterations, options, 1);
     const root = createNode(state, null, null, null, forPower, [...legalRoot]);
     root.childPriors = priors;
     const r = searchSharedIsMcts(root, state, forPower, legalRoot, maxIterations, t0 + maxTimeMs, explorationC, usePuct, forcedRootVisits, rolloutDepth, options);
     return {
-      forced: false, root, legalRoot, priors, cleanPriors, forcedRootVisits, usePuct,
+      forced: false, root, legalRoot, priors, cleanPriors, forcedRootVisits, forcedVisitsSpent: r.forcedVisitsSpent, usePuct,
       iteration: r.iteration, elapsed: Date.now() - t0,
       hitTimeCap: r.iteration < maxIterations, hitIterCap: r.iteration >= maxIterations,
       sumLeafDepth: r.sumLeafDepth, leafCount: r.leafCount, maxDepth: r.maxDepth, rootTrace: r.rootTrace,
@@ -475,12 +502,12 @@ function runMctsCore(
   }
   const K = Math.max(0, Math.floor(options?.determinizations ?? DEFAULT_DETERMINIZATIONS));
   if (K === 0) {
-    const forcedRootVisits = makeForcedRootVisits(rootPriorInfo?.noisePriors ?? null, maxIterations, options);
+    const forcedRootVisits = makeForcedRootVisits(rootPriorInfo?.noisePriors ?? null, maxIterations, options, 1);
     const root = createNode(state, null, null, null, forPower, [...legalRoot]);
     root.childPriors = priors;
     const r = searchTree(root, forPower, maxIterations, t0 + maxTimeMs, explorationC, usePuct, forcedRootVisits, rolloutDepth, options);
     return {
-      forced: false, root, legalRoot, priors, cleanPriors, forcedRootVisits, usePuct,
+      forced: false, root, legalRoot, priors, cleanPriors, forcedRootVisits, forcedVisitsSpent: r.forcedVisitsSpent, usePuct,
       iteration: r.iteration, elapsed: Date.now() - t0,
       hitTimeCap: r.iteration < maxIterations, hitIterCap: r.iteration >= maxIterations,
       sumLeafDepth: r.sumLeafDepth, leafCount: r.leafCount, maxDepth: r.maxDepth, rootTrace: r.rootTrace,
@@ -490,9 +517,11 @@ function runMctsCore(
   // Determinized: K trees over sampled hidden info + dice, same root actions
   // (the mover's own options don't depend on anything hidden from it).
   const perTree = Math.max(1, Math.floor(maxIterations / K));
-  const perTreeForced = makeForcedRootVisits(rootPriorInfo?.noisePriors ?? null, perTree, options);
-  const rng = Math.random;
+  const perTreeForced = makeForcedRootVisits(rootPriorInfo?.noisePriors ?? null, maxIterations, options, K);
+  const detSeed = ((state.rngSeed ^ Math.imul(state.actionCount + 1, 2654435761)) >>> 0) || 1;
+  const rng = makeRng(detSeed);
   const trees: MctsNode[] = [];
+  const totalForcedSpent = new Map<Action, number>();
   let iteration = 0, sumLeafDepth = 0, leafCount = 0, maxDepth = 0;
   let rootTrace: Array<{ iteration: number; action: Action; leafDepth: number; score: number; path: Action[] }> = [];
   for (let k = 0; k < K; k++) {
@@ -501,6 +530,9 @@ function runMctsCore(
     tree.childPriors = priors;
     const r = searchTree(tree, forPower, perTree, t0 + (maxTimeMs * (k + 1)) / K, explorationC, usePuct, perTreeForced, rolloutDepth, options);
     trees.push(tree);
+    for (const [act, cnt] of r.forcedVisitsSpent.entries()) {
+      totalForcedSpent.set(act, (totalForcedSpent.get(act) ?? 0) + cnt);
+    }
     iteration += r.iteration; sumLeafDepth += r.sumLeafDepth; leafCount += r.leafCount;
     if (r.maxDepth > maxDepth) maxDepth = r.maxDepth;
     if (k === 0) rootTrace = r.rootTrace;
@@ -508,7 +540,7 @@ function runMctsCore(
   const root = mergeRoots(state, forPower, legalRoot, trees, priors);
   const forcedRootVisits = perTreeForced ? (a: Action) => K * perTreeForced(a) : null;
   return {
-    forced: false, root, legalRoot, priors, cleanPriors, forcedRootVisits, usePuct,
+    forced: false, root, legalRoot, priors, cleanPriors, forcedRootVisits, forcedVisitsSpent: totalForcedSpent, usePuct,
     iteration, elapsed: Date.now() - t0,
     hitTimeCap: iteration < perTree * K, hitIterCap: iteration >= perTree * K,
     sumLeafDepth, leafCount, maxDepth, rootTrace,
@@ -521,6 +553,7 @@ interface TreeSearchResult {
   leafCount: number;
   maxDepth: number;
   rootTrace: Array<{ iteration: number; action: Action; leafDepth: number; score: number; path: Action[] }>;
+  forcedVisitsSpent: Map<Action, number>;
 }
 
 /** Run MCTS iterations on one tree until the iteration or time cap. */
@@ -541,10 +574,23 @@ function searchTree(
   let leafCount = 0;
   let maxDepth = 0;
   const rootTrace: Array<{ iteration: number; action: Action; leafDepth: number; score: number; path: Action[] }> = [];
+  const forcedVisitsSpent = new Map<Action, number>();
 
   while (iteration < maxIterations && Date.now() < deadline) {
-    const selected = select(root, explorationC, usePuct, options?.xarmSuppression ?? 0, forcedRootVisits, options?.normalizeQMinSpan ?? DEFAULT_Q_NORM_MIN_SPAN);
+    const forcedActionOut: { action: Action | null } = { action: null };
+    const selected = select(
+      root,
+      explorationC,
+      usePuct,
+      options?.xarmSuppression ?? 0,
+      forcedRootVisits,
+      options?.normalizeQMinSpan ?? DEFAULT_Q_NORM_MIN_SPAN,
+      forcedActionOut,
+    );
     const expanded = expand(selected, forPower, rolloutDepth < 0);
+    if (forcedActionOut.action !== null) {
+      forcedVisitsSpent.set(forcedActionOut.action, (forcedVisitsSpent.get(forcedActionOut.action) ?? 0) + 1);
+    }
     // Track depth so probeMctsSearch can report tree shape. Cheap (one
     // pointer walk per iter); always-on rather than conditional.
     let depth = 0;
@@ -587,13 +633,16 @@ function searchTree(
     backpropagate(expanded, score);
     iteration += 1;
   }
-  return { iteration, sumLeafDepth, leafCount, maxDepth, rootTrace };
+  return { iteration, sumLeafDepth, leafCount, maxDepth, rootTrace, forcedVisitsSpent };
 }
 
 function isMctsActionKey(a: Action): string {
-  if (a.kind === 'summoning_pass') return 'P';
-  if (a.kind === 'summoning_summon_figure') return `S:${a.followerId}:${a.toRegion}`;
-  if (a.kind === 'summoning_play_card') return `C:${a.cardId}:${a.toRegion}`;
+  if (a.kind === 'summoning_pass') return `P:${a.power}`;
+  if (a.kind === 'summoning_summon_figure') return `S:${a.power}:${a.followerId}:${a.toRegion}:${a.carry ?? ''}`;
+  if (a.kind === 'summoning_play_card') {
+    const ch = a.onPlayChoice ? `:${JSON.stringify(a.onPlayChoice)}` : '';
+    return `C:${a.power}:${a.cardId}:${a.toRegion}:${a.slotIndex}${ch}`;
+  }
   return JSON.stringify(a);
 }
 
@@ -617,7 +666,8 @@ function searchSharedIsMcts(
   rolloutDepth: number,
   options?: MctsOptions,
 ): TreeSearchResult {
-  const rng = Math.random;
+  const detSeed = ((rootState.rngSeed ^ Math.imul(rootState.actionCount + 1, 2654435761)) >>> 0) || 1;
+  const rng = makeRng(detSeed);
   const xarmSup = options?.xarmSuppression ?? 0;
   const normMinSpan = options?.normalizeQMinSpan ?? DEFAULT_Q_NORM_MIN_SPAN;
   const blend = options?.roundEndBlend ?? DEFAULT_ROUND_END_BLEND;
@@ -625,7 +675,8 @@ function searchSharedIsMcts(
 
   const childrenByKey = new WeakMap<MctsNode, Map<string, MctsNode>>();
   const availCount = new WeakMap<MctsNode, number>();
-  const cachedRawPolicy = new WeakMap<MctsNode, Float32Array | null>();
+  const cachedRawPolicy = new WeakMap<MctsNode, Map<string, Float32Array | null>>();
+  const forcedVisitsSpent = new Map<Action, number>();
   childrenByKey.set(root, new Map());
 
   const rootByKey = new Map<string, Action>();
@@ -655,23 +706,31 @@ function searchSharedIsMcts(
         childrenByKey.set(curNode, childMap);
       }
 
-      // Compute normalized priors over legal actions in THIS determinization.
+      // Compute normalized priors over legal actions in THIS determinization (per-node!).
       let priorFn: ((a: Action) => number) | null = null;
       if (curNode === root) {
         priorFn = root.childPriors;
-      } else if (usePuct) {
-        let rawPol = cachedRawPolicy.get(curNode);
+      } else if (curState.pendingAction.actionKind === 'summoning_action') {
+        const waiting = curState.pendingAction.waitingFor;
+        const handKey = `${waiting}|${curState.powers[waiting]?.hand.join(',') ?? ''}`;
+        let nodeCache = cachedRawPolicy.get(curNode);
+        if (!nodeCache) {
+          nodeCache = new Map();
+          cachedRawPolicy.set(curNode, nodeCache);
+        }
+        let rawPol = nodeCache.get(handKey);
         if (rawPol === undefined) {
-          rawPol = policyForState(curState, curState.pendingAction.waitingFor);
-          cachedRawPolicy.set(curNode, rawPol);
+          rawPol = policyForState(curState, waiting);
+          nodeCache.set(handKey, rawPol);
         }
         if (rawPol !== null) {
-          priorFn = makeRootPriorInfoFromRaw(rawPol, curState, legal, curState.pendingAction.waitingFor)?.priors ?? null;
+          priorFn = makeRootPriorInfoFromRaw(rawPol, curState, legal, waiting)?.priors ?? null;
         }
       }
+      const nodeUsePuct = priorFn !== null;
 
-      // Forced root playouts (same as standard search, but always descends).
-      if (curNode === root && forcedRootVisits) {
+      // Forced root playouts (same as standard search, incrementing availCount fairly).
+      if (curNode === root && forcedRootVisits && modelForPowerLoaded(forPower)) {
         let forcedChild: MctsNode | null = null;
         let forcedUntried: Action | null = null;
         let bestDef = 0;
@@ -688,6 +747,12 @@ function searchSharedIsMcts(
           }
         }
         if (bestDef > 0) {
+          // Increment availability for all existing legal root children so forced
+          // probes don't skew relative availCount after quotas finish.
+          for (const a of legal) {
+            const ex = childMap.get(isMctsActionKey(a));
+            if (ex) availCount.set(ex, (availCount.get(ex) ?? 0) + 1);
+          }
           if (forcedUntried !== null) {
             try {
               const nextState = applyAction(curState, forcedUntried).state;
@@ -696,6 +761,7 @@ function searchSharedIsMcts(
               curNode.children.push(child);
               childMap.set(isMctsActionKey(forcedUntried), child);
               availCount.set(child, 1);
+              forcedVisitsSpent.set(forcedUntried, (forcedVisitsSpent.get(forcedUntried) ?? 0) + 1);
               curState = nextState;
               expandedNode = child;
               depth += 1;
@@ -706,7 +772,7 @@ function searchSharedIsMcts(
           } else if (forcedChild !== null && forcedChild.action !== null) {
             try {
               curState = applyAction(curState, forcedChild.action).state;
-              availCount.set(forcedChild, (availCount.get(forcedChild) ?? 0) + 1);
+              forcedVisitsSpent.set(forcedChild.action, (forcedVisitsSpent.get(forcedChild.action) ?? 0) + 1);
               curNode = forcedChild;
               depth += 1;
               continue;
@@ -731,9 +797,9 @@ function searchSharedIsMcts(
         }
       }
 
-      // Min-max Q bounds across available visited children.
+      // Min-max Q bounds across available visited children (used by both PUCT and UCB1).
       let bounds: QBounds = null;
-      if (usePuct && normMinSpan > 0 && availPairs.length >= 2) {
+      if (normMinSpan > 0 && availPairs.length >= 2) {
         let lo = Infinity, hi = -Infinity, nv = 0;
         for (const { child } of availPairs) {
           if (child.visits === 0) continue;
@@ -751,14 +817,18 @@ function searchSharedIsMcts(
       }
 
       const fallbackPrior = 1 / legal.length;
+      const ucb1C = explorationC * 0.5;
       let bestChildPair: { child: MctsNode; action: Action } | null = null;
       let bestChildScore = -Infinity;
+      let totalAvailVisits = 0;
+      for (const pair of availPairs) totalAvailVisits += Math.max(1, availCount.get(pair.child) ?? 1);
+      const meanAvail = availPairs.length > 0 ? totalAvailVisits / availPairs.length : Math.max(1, curNode.visits);
       for (const pair of availPairs) {
         const child = pair.child;
         const p = priorFn ? priorFn(pair.action) : fallbackPrior;
         const av = Math.max(1, availCount.get(child) ?? curNode.visits);
         let s: number;
-        if (usePuct) {
+        if (nodeUsePuct) {
           const acting = (child.action?.power ?? child.forPower) as Power;
           const rawQ = child.visits > 0
             ? ((xarmSup > 0 && acting !== 'xarm')
@@ -768,7 +838,7 @@ function searchSharedIsMcts(
           const expQ = bounds === null ? rawQ : Math.min(1, Math.max(0, (rawQ - bounds.lo) / bounds.span));
           s = expQ + explorationC * p * Math.sqrt(av) / (1 + child.visits);
         } else {
-          s = ucb1(child, explorationC, xarmSup);
+          s = ucb1(child, ucb1C, xarmSup, bounds, av);
         }
         if (s > bestChildScore) { bestChildScore = s; bestChildPair = pair; }
       }
@@ -777,8 +847,8 @@ function searchSharedIsMcts(
       let bestUntriedScore = -Infinity;
       for (const a of untried) {
         const p = priorFn ? priorFn(a) : fallbackPrior;
-        const s = usePuct
-          ? puctForUntriedAction(curNode, a, p, explorationC, xarmSup, bounds)
+        const s = nodeUsePuct
+          ? puctForUntriedAction(curNode, a, p, explorationC, xarmSup, bounds, normMinSpan, meanAvail)
           : Infinity;
         if (s > bestUntriedScore) { bestUntriedScore = s; bestUntried = a; }
       }
@@ -816,11 +886,23 @@ function searchSharedIsMcts(
     if (isTerminal(curState)) {
       leafScores = terminalScores(curState);
     } else if (rolloutDepth < 0) {
-      const policyPower = curState.pendingAction?.waitingFor;
-      if (policyPower !== undefined && cachedRawPolicy.get(leafNode) === undefined) {
-        const ev = evaluateAllPowersAndPolicyLearned(curState, policyPower);
-        leafScores = ev.values;
-        cachedRawPolicy.set(leafNode, ev.policy);
+      const policyPower = curState.pendingAction?.actionKind === 'summoning_action'
+        ? curState.pendingAction.waitingFor
+        : undefined;
+      if (policyPower !== undefined) {
+        const handKey = `${policyPower}|${curState.powers[policyPower]?.hand.join(',') ?? ''}`;
+        let nodeCache = cachedRawPolicy.get(leafNode);
+        if (!nodeCache) {
+          nodeCache = new Map();
+          cachedRawPolicy.set(leafNode, nodeCache);
+        }
+        if (!nodeCache.has(handKey)) {
+          const ev = evaluateAllPowersAndPolicyLearned(curState, policyPower);
+          leafScores = ev.values;
+          nodeCache.set(handKey, ev.policy);
+        } else {
+          leafScores = evaluateAllPowers(curState);
+        }
       } else {
         leafScores = evaluateAllPowers(curState);
       }
@@ -849,7 +931,7 @@ function searchSharedIsMcts(
   // Keep root.untriedActions accurate for callers inspecting unexpanded root moves.
   const rootMap = childrenByKey.get(root)!;
   root.untriedActions = legalRoot.filter(a => !rootMap.has(isMctsActionKey(a)));
-  return { iteration, sumLeafDepth, leafCount, maxDepth, rootTrace };
+  return { iteration, sumLeafDepth, leafCount, maxDepth, rootTrace, forcedVisitsSpent };
 }
 
 /**
@@ -941,7 +1023,7 @@ export function runMcts(
     _mctsStats.margins.push(margin);
   }
 
-  return bestAction(res.root);
+  return bestAction(res.root, options?.xarmSuppression ?? 0, res.forcedVisitsSpent);
 }
 
 // Temporary instrumentation — call reportMctsStats() to print
@@ -1015,8 +1097,9 @@ export function runMctsWithStats(
   for (const a of res.root.untriedActions) {
     searchDebugRows.push({ action: a, visits: 0, prior: res.cleanPriors ? res.cleanPriors(a) : NaN, q: NaN });
   }
-  const action = bestAction(res.root);
-  const visitCounts = pruneForcedPolicyTarget(res.root, res.forcedRootVisits);
+  const xarmSup = options?.xarmSuppression ?? 0;
+  const action = bestAction(res.root, xarmSup, res.forcedVisitsSpent);
+  const visitCounts = pruneForcedPolicyTarget(res.root, res.forcedVisitsSpent, xarmSup);
   const rv = Math.max(1, res.root.visits);
   const rootQ = Object.fromEntries(
     (Object.keys(res.root.totalScores) as Power[]).map(p => [p, res.root.totalScores[p] / rv]),
@@ -1026,27 +1109,48 @@ export function runMctsWithStats(
 
 function pruneForcedPolicyTarget(
   root: MctsNode,
-  forcedRootVisits: ((action: Action) => number) | null,
+  forcedVisitsSpent: Map<Action, number>,
+  xarmSuppression: number = 0,
 ): Array<{ action: Action; visits: number }> {
-  const raw: Array<{ action: Action; visits: number }> = [];
+  const raw: Array<{ child: MctsNode; action: Action; visits: number; forced: number }> = [];
   for (const child of root.children) {
-    if (child.action !== null) raw.push({ action: child.action, visits: child.visits });
+    if (child.action !== null) {
+      raw.push({
+        child,
+        action: child.action,
+        visits: child.visits,
+        forced: forcedVisitsSpent.get(child.action) ?? 0,
+      });
+    }
   }
-  if (!forcedRootVisits || raw.length === 0) return raw;
+  if (forcedVisitsSpent.size === 0 || raw.length === 0) {
+    return raw.map(r => ({ action: r.action, visits: r.visits }));
+  }
 
+  // Pick best by unforced visits (tie-break by Q) so noisy forced probes
+  // cannot become the exempt "best" action in the policy training target.
   let best = raw[0]!;
+  let bestEff = Math.max(0, best.visits - best.forced);
+  let bestQ = childEffectiveQ(best.child, xarmSuppression);
   for (const row of raw) {
-    if (row.visits > best.visits) best = row;
+    const eff = Math.max(0, row.visits - row.forced);
+    const q = childEffectiveQ(row.child, xarmSuppression);
+    if (eff > bestEff || (eff === bestEff && q > bestQ)) {
+      best = row;
+      bestEff = eff;
+      bestQ = q;
+    }
   }
 
   const pruned: Array<{ action: Action; visits: number }> = [];
   for (const row of raw) {
     if (row.action === best.action) {
-      pruned.push(row);
+      pruned.push({ action: row.action, visits: Math.max(1, row.visits - row.forced) });
       continue;
     }
-    const adjusted = row.visits - forcedRootVisits(row.action);
-    if (adjusted > 1) pruned.push({ action: row.action, visits: adjusted });
+    const adjusted = row.visits - row.forced;
+    const minKeep = row.forced > 0 ? 2 : 1;
+    if (adjusted >= minKeep) pruned.push({ action: row.action, visits: adjusted });
   }
 
   return pruned.length > 0 ? pruned : [{ action: best.action, visits: Math.max(1, best.visits) }];
@@ -1179,10 +1283,14 @@ export function probeMctsSearch(
 
   let topVisitKind = 'null';
   let topVisits = -1;
+  let topQ = -Infinity;
   let topVisitChild: MctsNode | null = null;
+  const xarmSupProbe = options?.xarmSuppression ?? 0;
   for (const child of root.children) {
-    if (child.visits > topVisits) {
+    const q = childEffectiveQ(child, xarmSupProbe);
+    if (child.visits > topVisits || (child.visits === topVisits && q > topQ)) {
       topVisits = child.visits;
+      topQ = q;
       topVisitKind = child.action?.kind ?? 'null';
       topVisitChild = child;
     }
@@ -1243,10 +1351,11 @@ export function probeMctsSearch(
 function select(
   node: MctsNode,
   explorationC: number,
-  usePuct: boolean,
+  _rootUsePuct: boolean,
   xarmSup: number,
   forcedRootVisits: ((action: Action) => number) | null = null,
   normMinSpan: number = 0,
+  forcedActionOut?: { action: Action | null },
 ): MctsNode {
   const useAzStyle = modelForPowerLoaded(node.forPower);
   let current = node;
@@ -1258,12 +1367,28 @@ function select(
 
     if (current.parent === null && useAzStyle && forcedRootVisits) {
       const forced = pickForcedRootChild(current, forcedRootVisits);
-      if (forced === 'expand-root') return current;
+      if (forced === 'expand-root') {
+        if (forcedActionOut) {
+          forcedActionOut.action = current.untriedActions[current.untriedActions.length - 1] ?? null;
+        }
+        return current;
+      }
       if (forced !== null) {
+        if (forcedActionOut) forcedActionOut.action = forced.action;
         current = forced;
         continue;
       }
     }
+
+    // Per-node PUCT vs UCB1: only nodes with actual policy priors use PUCT+FPU;
+    // internal non-summoning choice nodes (childPriors === null) use Q-normalized
+    // UCB1 so they don't freeze expansion after 2 children, while summoning subtrees
+    // under non-summoning roots still leverage their policy priors.
+    const nodeUsePuct = current.childPriors !== null;
+    const bounds: QBounds = normMinSpan > 0
+      ? childQBounds(current, xarmSup, normMinSpan)
+      : null;
+    const ucb1C = explorationC * 0.5;
 
     if (!useAzStyle) {
       // Classic: expand every untried before descending.
@@ -1271,7 +1396,9 @@ function select(
       let bestChild: MctsNode | null = null;
       let bestScore = -Infinity;
       for (const child of current.children) {
-        const s = usePuct ? puct(child, explorationC, xarmSup) : ucb1(child, explorationC, xarmSup);
+        const s = nodeUsePuct
+          ? puct(child, explorationC, xarmSup, bounds, normMinSpan)
+          : ucb1(child, ucb1C, xarmSup, bounds);
         if (s > bestScore) { bestScore = s; bestChild = child; }
       }
       if (bestChild === null) break;
@@ -1280,27 +1407,23 @@ function select(
     }
 
     // AZ-style: score children + untried jointly.
-    const bounds: QBounds = usePuct && normMinSpan > 0 ? childQBounds(current, xarmSup, normMinSpan) : null;
     let bestChildScore = -Infinity;
     let bestChild: MctsNode | null = null;
     for (const child of current.children) {
-      const s = usePuct ? puct(child, explorationC, xarmSup, bounds) : ucb1(child, explorationC, xarmSup);
+      const s = nodeUsePuct
+        ? puct(child, explorationC, xarmSup, bounds, normMinSpan)
+        : ucb1(child, ucb1C, xarmSup, bounds);
       if (s > bestChildScore) { bestChildScore = s; bestChild = child; }
     }
 
     let bestUntriedScore = -Infinity;
     let bestUntriedIdx = -1;
     if (hasUntried) {
-      if (usePuct) {
-        // If this node has network priors, use them. Otherwise use uniform
-        // prior 1/N over legal actions at this node so PUCT's exploration term
-        // has the right scale instead of treating every sibling as prior=1.
-        const totalLegalHere = current.children.length + current.untriedActions.length;
-        const fallbackPrior = totalLegalHere > 0 ? 1 / totalLegalHere : 1.0;
+      if (nodeUsePuct) {
         for (let i = 0; i < current.untriedActions.length; i++) {
           const action = current.untriedActions[i]!;
-          const prior = current.childPriors !== null ? current.childPriors(action) : fallbackPrior;
-          const s = puctForUntriedAction(current, action, prior, explorationC, xarmSup, bounds);
+          const prior = current.childPriors!(action);
+          const s = puctForUntriedAction(current, action, prior, explorationC, xarmSup, bounds, normMinSpan);
           if (s > bestUntriedScore) { bestUntriedScore = s; bestUntriedIdx = i; }
         }
       } else {
@@ -1488,6 +1611,7 @@ function shapeScoresWithRuinPressure(
   scores: Record<Power, number>,
   options?: MctsOptions,
 ): Record<Power, number> {
+  if (isTerminal(state)) return scores;
   const lambda = options?.ruinPressureLambda ?? 0;
   if (lambda <= 0) return scores;
   const maxRound = options?.ruinPressureMaxRound;
@@ -1568,11 +1692,20 @@ function samplePolicyAction(state: GameState, waitingFor: Power, rng: () => numb
   if (raw === null) return undefined;
   const legal = getLegalActions(state, waitingFor);
   if (legal.length === 0) return undefined;
+  const slotCount = new Map<number, number>();
+  const indices: number[] = new Array(legal.length);
+  for (let i = 0; i < legal.length; i++) {
+    const idx = canonicalActionIndexForDim(legal[i]!, state, raw.length);
+    indices[i] = idx;
+    if (idx >= 0 && idx < raw.length) {
+      slotCount.set(idx, (slotCount.get(idx) ?? 0) + 1);
+    }
+  }
   const probs: number[] = new Array(legal.length);
   let total = 0;
   for (let i = 0; i < legal.length; i++) {
-    const idx = canonicalActionIndexForDim(legal[i]!, state, raw.length);
-    const p = idx >= 0 && idx < raw.length ? raw[idx]! : 0;
+    const idx = indices[i]!;
+    const p = idx >= 0 && idx < raw.length ? raw[idx]! / (slotCount.get(idx) ?? 1) : 0;
     probs[i] = p;
     total += p;
   }
@@ -1657,7 +1790,7 @@ function rollout(
 function effectiveRoundEndBlend(state: GameState, baseBlend: number): number {
   if (baseBlend <= 0 || state.phase !== 'summoning') return 0;
   const kind = state.pendingAction?.actionKind;
-  if (kind === 'card_on_play_choice' || kind === 'tenzen_apprentice_choice') return 0;
+  if (kind === 'card_on_play_choice' || kind === 'tenzen_apprentice_choice' || kind === 'forced_discard') return 0;
   let totalRemainingPP = 0;
   let maxRemainingPP = 0;
   for (const p of state.activePowers) {
@@ -1771,13 +1904,28 @@ function getChildUntriedActions(state: GameState): Action[] {
  * Pick the best action from the root's children by visit count (most robust).
  * Falls back to the first legal action if somehow no child was expanded.
  */
-function bestAction(root: MctsNode): Action {
+function bestAction(
+  root: MctsNode,
+  xarmSuppression: number = 0,
+  forcedVisitsSpent?: Map<Action, number>,
+): Action {
   let bestChild: MctsNode | null = null;
-  let bestVisits = -1;
+  let bestEffVisits = -1;
+  let bestRawVisits = -1;
+  let bestQ = -Infinity;
 
   for (const child of root.children) {
-    if (child.visits > bestVisits) {
-      bestVisits = child.visits;
+    const forced = (child.action !== null && forcedVisitsSpent) ? (forcedVisitsSpent.get(child.action) ?? 0) : 0;
+    const effVisits = Math.max(0, child.visits - forced);
+    const q = childEffectiveQ(child, xarmSuppression);
+    if (
+      effVisits > bestEffVisits ||
+      (effVisits === bestEffVisits && q > bestQ) ||
+      (effVisits === bestEffVisits && q === bestQ && child.visits > bestRawVisits)
+    ) {
+      bestEffVisits = effVisits;
+      bestRawVisits = child.visits;
+      bestQ = q;
       bestChild = child;
     }
   }

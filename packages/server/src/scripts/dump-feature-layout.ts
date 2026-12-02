@@ -9,9 +9,18 @@ const REGION_ORDER = [
 ];
 const TOKEN_TYPES = ['peasant','noble','event','hero','ratmen','chaos_stone'];
 const PERSISTENT_EFFECT_IDS = [
-  'shimmer','war_cry','changer_of_fate','crystal_skull','flux',
-  'aetheric_storm','blade_oath','lord_of_the_end','plaguebearer',
-  'narcotic_musk','warpsmith','possession',
+  'gormen_deaths_perfume',
+  'gormen_pestilent_aura',
+  'lasha_ecstasy',
+  'lasha_hollow_pact',
+  'tenzen_changer_of_fate',
+  'tenzen_persistence_matrix',
+  'tenzen_stasis_web',
+  'xarm_bloody_rebirth',
+  'xarm_carnage_trap',
+  'xarm_ritual_death',
+  'xarm_the_red_throne',
+  'xarm_war_cry',
 ];
 
 const CHAOS_CARD_IDS = CHAOS_CARDS.map(c => c.id).sort();
@@ -88,19 +97,17 @@ for (const r of REGION_ORDER) {
       ranges.push({ start: i, end: i+1, group: `region_${r}_${p}`, details: f }); i++;
     }
   }
-  // Card slots: 2 slots × (filled + 4 onehot)
+  // Intra-region order MUST match features.ts exactly:
+  // magic_symbol_count -> PERSISTENT_EFFECT_IDS -> card slots -> tokens
+  ranges.push({ start: i, end: i+1, group: `region_${r}_magic`, details: 'magic_symbol_count' }); i++;
+  for (const e of PERSISTENT_EFFECT_IDS) { ranges.push({ start: i, end: i+1, group: `region_${r}_persistent`, details: e }); i++; }
   for (let s = 0; s < 2; s++) {
     ranges.push({ start: i, end: i+1, group: `region_${r}_slot${s}`, details: 'filled' }); i++;
     for (const p of POWERS) {
       ranges.push({ start: i, end: i+1, group: `region_${r}_slot${s}`, details: `playedBy_${p}` }); i++;
     }
   }
-  // Tokens
   for (const t of TOKEN_TYPES) { ranges.push({ start: i, end: i+1, group: `region_${r}_tokens`, details: t }); i++; }
-  // Magic symbols (1)
-  ranges.push({ start: i, end: i+1, group: `region_${r}_magic`, details: 'magic_symbol_count' }); i++;
-  // Persistent effects
-  for (const e of PERSISTENT_EFFECT_IDS) { ranges.push({ start: i, end: i+1, group: `region_${r}_persistent`, details: e }); i++; }
 }
 
 // World track: 2 slots × WORLD_CARDS one-hots

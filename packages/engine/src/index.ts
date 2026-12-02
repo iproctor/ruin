@@ -27,7 +27,8 @@ export { GameLog, renderText } from './gameLog.js';
 export { getLegalActions, enumerateBattleHitStrategies, sampleLegalSummoningAction } from './legalActions.js';
 export { getRegionDominationLeader, getRegionDomination, getRegionResistance, getPowerDomination, previewDialAdvancementEarners, projectedCorruptionPlacement } from './phases/corruption.js';
 export { effectiveDefense, isBattleHitAssignmentLegal } from './phases/battle.js';
-export { followersInRegion, isWorldCardActive } from './helpers.js';
+export { followersInRegion, isWorldCardActive, cardSlotsAvailable } from './helpers.js';
+export { getCardCost } from './phases/summoning.js';
 export { getWorldChoiceRegions } from './phases/world.js';
 export { checkVictory } from './victory.js';
 

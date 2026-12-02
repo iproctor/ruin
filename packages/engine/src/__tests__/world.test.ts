@@ -119,17 +119,19 @@ describe('peasant_harvest', () => {
 });
 
 describe('accelerating_doom', () => {
-  test('logs message and advances to draw, leaving remaining deck intact', () => {
-    // false_lead pops itself and logs, but the next card stays in the deck
-    // for the next world phase (advanceToDrawPhase runs unconditionally)
+  test('logs message and stays in world phase so autoAdvance immediately draws the next world card', () => {
     const s = makeState({
       phase: 'world', pendingAction: null,
       worldDeck: ['accelerating_doom', 'raise_the_militia'],
     });
     const { state, log } = resolveWorldPhase(s);
     expect(log.entries.some(l => l.includes('Accelerating Doom'))).toBe(true);
-    expect(state.phase).toBe('draw');
+    expect(state.phase).toBe('world');
     expect(state.worldDeck).toContain('raise_the_militia');
+    // Re-running resolveWorldPhase draws the 2nd card immediately
+    const second = resolveWorldPhase(state);
+    expect(second.state.phase).toBe('draw');
+    expect(second.state.worldTrack.slot1).toBe('raise_the_militia');
   });
 });
 

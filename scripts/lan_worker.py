@@ -392,7 +392,7 @@ class WorkerAgent:
 
     def check_self_and_code_update(self) -> None:
         meta = self.client.get_json("/api/meta", timeout=15.0)
-        srv_worker_rev = meta.get("worker_rev", "")
+        srv_worker_rev = meta.get("worker_py_rev", "")
         if srv_worker_rev and srv_worker_rev != self.worker_rev:
             if self.args.exit_on_offline:
                 log(

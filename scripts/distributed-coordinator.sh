@@ -190,6 +190,12 @@ XARM_TARGET_MODE=${XARM_TARGET_MODE:-rank}
 export XARM_TARGET_MODE
 WINNER_BONUS_WEIGHT=${WINNER_BONUS_WEIGHT:-0.2}
 export WINNER_BONUS_WEIGHT
+TENZEN_LASHA_FIELD_PENALTY=${TENZEN_LASHA_FIELD_PENALTY:-}
+TENZEN_LASHA_WINNER_BONUS=${TENZEN_LASHA_WINNER_BONUS:-}
+RELATIVE_TARGET_GAIN=${RELATIVE_TARGET_GAIN:-}
+[ -n "$TENZEN_LASHA_FIELD_PENALTY" ] && export TENZEN_LASHA_FIELD_PENALTY
+[ -n "$TENZEN_LASHA_WINNER_BONUS" ] && export TENZEN_LASHA_WINNER_BONUS
+[ -n "$RELATIVE_TARGET_GAIN" ] && export RELATIVE_TARGET_GAIN
 ALL_POWERS=(xarm gormen tenzen lasha)
 
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
@@ -242,9 +248,10 @@ compute_xarm_lambda() {
 write_worker_config() {
   local task="$1"
   local current_power="$2"
+  local tmp_cfg="$DATA_DIR/.worker_config.json.tmp.$$"
   python3 -c '
 import json, sys
-print(json.dumps({
+cfg = {
   "task": sys.argv[1],
   "iter": int(sys.argv[2]),
   "current_power": sys.argv[3],
@@ -263,8 +270,12 @@ print(json.dumps({
   "policy_full_search_important_bonus_xarm": float(sys.argv[16]),
   "policy_full_search_prob_non_xarm": float(sys.argv[17]),
   "policy_full_search_important_bonus_non_xarm": float(sys.argv[18]),
-}, indent=2))' "$task" "$ITER" "$current_power" "$H2H_GAMES_PER_BOX" "$H2H_ITER" "$XARM_SUPPRESSION_LAMBDA" "$RANK_BLEND_WEIGHT" "$PROGRESS_TARGET_MODE" "$XARM_CLOCK_PENALTY" "$NON_XARM_FIELD_PENALTY" "$RUIN_PRESSURE_LAMBDA" "$RUIN_PRESSURE_MAX_ROUND" "$XARM_TARGET_MODE" "$WINNER_BONUS_WEIGHT" "$POLICY_FULL_SEARCH_PROB_XARM" "$POLICY_FULL_SEARCH_IMPORTANT_BONUS_XARM" "$POLICY_FULL_SEARCH_PROB_NON_XARM" "$POLICY_FULL_SEARCH_IMPORTANT_BONUS_NON_XARM" \
-    > "$DATA_DIR/worker_config.json"
+}
+if sys.argv[19]: cfg["tenzen_lasha_field_penalty"] = float(sys.argv[19])
+if sys.argv[20]: cfg["tenzen_lasha_winner_bonus"] = float(sys.argv[20])
+if sys.argv[21]: cfg["relative_target_gain"] = float(sys.argv[21])
+print(json.dumps(cfg, indent=2))' "$task" "$ITER" "$current_power" "$H2H_GAMES_PER_BOX" "$H2H_ITER" "$XARM_SUPPRESSION_LAMBDA" "$RANK_BLEND_WEIGHT" "$PROGRESS_TARGET_MODE" "$XARM_CLOCK_PENALTY" "$NON_XARM_FIELD_PENALTY" "$RUIN_PRESSURE_LAMBDA" "$RUIN_PRESSURE_MAX_ROUND" "$XARM_TARGET_MODE" "$WINNER_BONUS_WEIGHT" "$POLICY_FULL_SEARCH_PROB_XARM" "$POLICY_FULL_SEARCH_IMPORTANT_BONUS_XARM" "$POLICY_FULL_SEARCH_PROB_NON_XARM" "$POLICY_FULL_SEARCH_IMPORTANT_BONUS_NON_XARM" "$TENZEN_LASHA_FIELD_PENALTY" "$TENZEN_LASHA_WINNER_BONUS" "$RELATIVE_TARGET_GAIN" \
+    > "$tmp_cfg" && mv -f "$tmp_cfg" "$DATA_DIR/worker_config.json"
 }
 
 # Find the latest existing iter snapshot to continue numbering. Includes both
@@ -447,6 +458,12 @@ while true; do
     fi
     FRESH_STR=""
     [ -f "$DATA_DIR/fresh_powers" ] && FRESH_STR=$(tr '\n' ',' < "$DATA_DIR/fresh_powers")
+    WARM_GRAPH_ENV_ARGS=()
+    [ -n "${WARM_GRAPH_LR:-}" ] && WARM_GRAPH_ENV_ARGS+=(--env "WARM_GRAPH_LR=${WARM_GRAPH_LR}")
+    [ -n "${WARM_GRAPH_L2:-}" ] && WARM_GRAPH_ENV_ARGS+=(--env "WARM_GRAPH_L2=${WARM_GRAPH_L2}")
+    [ -n "${WARM_GRAPH_WARMUP:-}" ] && WARM_GRAPH_ENV_ARGS+=(--env "WARM_GRAPH_WARMUP=${WARM_GRAPH_WARMUP}")
+    [ -n "${WARM_GRAPH_EPOCHS:-}" ] && WARM_GRAPH_ENV_ARGS+=(--env "WARM_GRAPH_EPOCHS=${WARM_GRAPH_EPOCHS}")
+    [ -n "${WARM_GRAPH_VAL_SUBSAMPLE:-}" ] && WARM_GRAPH_ENV_ARGS+=(--env "WARM_GRAPH_VAL_SUBSAMPLE=${WARM_GRAPH_VAL_SUBSAMPLE}")
     echo "[iter $ITER] offloading 4-power training to worker ${TRAIN_REMOTE_WORKER} via ${RT_ADV}..." | tee -a "$LOG_FILE"
     if python3 scripts/lan_farm.py --server "$LAN_FARM_SERVER" submit shell \
         --worker "$TRAIN_REMOTE_WORKER" --priority 100 --sync-models \
@@ -463,20 +480,30 @@ while true; do
         --env "POLICY_ALPHA_NON_XARM=${POLICY_ALPHA_NON_XARM}" \
         --env "SKIP_TRAIN_POWERS=${SKIP_TRAIN_POWERS}" \
         --env "FRESH_POWERS=${FRESH_STR}" \
+        ${WARM_GRAPH_ENV_ARGS[@]+"${WARM_GRAPH_ENV_ARGS[@]}"} \
         "bash scripts/remote-train-iter.sh" 2>&1 | tee -a "$LOG_FILE"; then
       [ -f "$RT_OUT/train_summary.log" ] && cat "$RT_OUT/train_summary.log" >> "$LOG_FILE"
+      # Verify ALL expected outputs exist BEFORE swapping any live model so
+      # a partial failure never leaves a mixed-iter 4-power set on disk.
       for POWER in "${ALL_POWERS[@]}"; do
         if [[ " ${SKIP_TRAIN_POWERS//,/ } " == *" $POWER "* ]]; then
           continue
         fi
-        if [ -s "$RT_OUT/model_${POWER}.json" ]; then
-          mv "$RT_OUT/model_${POWER}.json" "$DATA_DIR/model_${POWER}.json"
-          cp "$DATA_DIR/model_${POWER}.json" "$DATA_DIR/model_${POWER}_iter_${ITER_TAG}.json"
-        else
+        if [ ! -s "$RT_OUT/model_${POWER}.json" ]; then
           echo "  ! remote training missing model_${POWER}.json" | tee -a "$LOG_FILE"
           TRAIN_OK=0
         fi
       done
+      if [ "$TRAIN_OK" -eq 1 ]; then
+        for POWER in "${ALL_POWERS[@]}"; do
+          if [[ " ${SKIP_TRAIN_POWERS//,/ } " == *" $POWER "* ]]; then
+            continue
+          fi
+          cp "$RT_OUT/model_${POWER}.json" "$DATA_DIR/.model_${POWER}.json.tmp.$$"
+          mv -f "$DATA_DIR/.model_${POWER}.json.tmp.$$" "$DATA_DIR/model_${POWER}.json"
+          cp "$DATA_DIR/model_${POWER}.json" "$DATA_DIR/model_${POWER}_iter_${ITER_TAG}.json"
+        done
+      fi
       RT_T1=$(date +%s)
       [ "$TRAIN_OK" -eq 1 ] && echo "[iter $ITER] remote 4-power training finished in $((RT_T1 - RT_T0))s" | tee -a "$LOG_FILE"
     else
@@ -567,8 +594,13 @@ print(len(ls[0]['W'][0]) if ls else 0)" "$WARM_SRC" 2>/dev/null)
     echo "[iter $ITER] consumed fresh_powers marker" | tee -a "$LOG_FILE"
   fi
 
-  # 3d. Move processed inbox files to archive (so we don't double-train)
-  mv "$INBOX"/*.jsonl "$ARCHIVE"/
+  # 3d. Move ONLY the exact inbox files processed in this train pass to archive
+  # (leaving any newly arrived worker uploads in inbox for the next iter).
+  if [ -n "$NEW_FILES" ]; then
+    echo "$NEW_FILES" | while IFS= read -r f; do
+      [ -f "$f" ] && mv "$f" "$ARCHIVE"/
+    done
+  fi
 
   # 3d.1. Prune old archive files — keep only TRAIN_WINDOW worth (enough
   # to fill the padding window). Everything older is dead weight.
@@ -654,7 +686,7 @@ print(len(ls[0]['W'][0]) if ls else 0)" "$WARM_SRC" 2>/dev/null)
 
       write_worker_config "bench_baseline" ""
       BL_T0=$(date +%s)
-      BL_SEED_BASE=$((900000 + ITER * 1000))
+      BL_SEED_BASE=$((900000 + ITER * 10000))
       echo "[iter $ITER] baseline: contributing batches alongside workers, target ${H2H_TARGET_GAMES} games..." | tee -a "$LOG_FILE"
 
       # Coord keeps running its own bench batches while workers contribute,
@@ -680,7 +712,7 @@ print(t)" 2>/dev/null || echo 0)
         fi
         BL_BATCH=$((BL_BATCH + 1))
         BL_SEED=$((BL_SEED_BASE + BL_BATCH * 100))
-        BL_OUT="${BL_INBOX}/coord_b$(printf '%03d' "$BL_BATCH")_$(date +%s).json"
+        BL_OUT="${BL_INBOX}/coord_iter${ITER}_b$(printf '%03d' "$BL_BATCH")_$(date +%s).json"
         if ! npx tsx packages/server/src/scripts/bench-h2h-parallel.ts \
             --baseline \
             --games "$H2H_GAMES_PER_BOX" --seed "$BL_SEED" \
@@ -772,7 +804,7 @@ print(f'[baseline] {agg[\"games\"]} games | xarm:{agg[\"win_rates\"][\"xarm\"]*1
 
       write_worker_config "bench_h2h" "$POWER"
       H2H_T0=$(date +%s)
-      H2H_SEED_BASE=$((100000 + ITER * 1000))
+      H2H_SEED_BASE=$((100000 + ITER * 10000))
       echo "[iter $ITER] h2h ${POWER}: contributing batches alongside workers, target ${H2H_TARGET_GAMES} games..." | tee -a "$LOG_FILE"
 
       # Same loop pattern as baseline: coord keeps producing 16-game batches
@@ -826,7 +858,8 @@ if g >= min_games:
             vp_revert_side = True
         else:
             clear_hard_revert = (dwin + ci_w < -cat_thr) and (dvp + ci_v < -revert_vp_thr)
-            revert_side = (dwin - ci_w >= -cat_thr) or (dwin + ci_w < -cat_thr)
+            soft_revert_side = (dwin - ci_w >= -revert_thr) or (dwin + ci_w < -revert_thr)
+            revert_side = soft_revert_side and ((dwin - ci_w >= -cat_thr) or (dwin + ci_w < -cat_thr))
             vp_revert_side = (dvp - ci_v >= -revert_vp_thr) or (dvp + ci_v < -revert_vp_thr)
         vp_side = power == 'xarm' or (dvp - ci_v >= p_vp) or (dvp + ci_v < p_vp)
         resolved = 1 if (clear_promote or clear_hard_revert or (win_side and revert_side and vp_side and vp_revert_side)) else 0
@@ -851,7 +884,7 @@ print(f'{g} {resolved}')" \
         fi
         H2H_BATCH=$((H2H_BATCH + 1))
         H2H_SEED=$((H2H_SEED_BASE + H2H_BATCH * 100))
-        H2H_OUT="${BENCH_INBOX}/coord_b$(printf '%03d' "$H2H_BATCH")_$(date +%s).json"
+        H2H_OUT="${BENCH_INBOX}/coord_iter${ITER}_b$(printf '%03d' "$H2H_BATCH")_$(date +%s).json"
         if ! npx tsx packages/server/src/scripts/bench-h2h-parallel.ts \
             --current-power "$POWER" \
             --games "$H2H_GAMES_PER_BOX" --seed "$H2H_SEED" \

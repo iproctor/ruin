@@ -8,6 +8,7 @@ import {
   isRuined, followersInRegion,
 } from '../helpers.js';
 import { checkVictory } from '../victory.js';
+import { shuffle, makeRng } from '../dice.js';
 
 // ─── Entry point ─────────────────────────────────────────────────────────────
 
@@ -110,6 +111,12 @@ function drainDialRewards(
       log.emit({ type: 'awaiting_action', power: next.power, actionKind: 'upgrade_choice', context: {}, description: `${next.power} chooses an upgrade.` });
       break;
     case 'place_token': {
+      // Skip if token supply is exhausted or all regions are ruined
+      const hasNonRuined = REGION_ORDER.some(r => !isRuined(s.regions[r]!));
+      if (s.tokenSupply[next.tokenType] <= 0 || !hasNonRuined) {
+        s = { ...s, pendingDialRewards: queue.slice(1) };
+        return drainDialRewards(s, log);
+      }
       const context = { tokenType: next.tokenType, remaining: next.remaining, count: next.count };
       s = {
         ...s,
@@ -136,6 +143,13 @@ function drainDialRewards(
       break;
     }
     case 'remove_world_tokens': {
+      // Skip if no world tokens remain anywhere on the board (prevents soft-lock
+      // when count=2 and only 1 token existed before the first removal).
+      const hasAnyTokens = REGION_ORDER.some(r => s.regions[r]!.tokens.length > 0);
+      if (!hasAnyTokens) {
+        s = { ...s, pendingDialRewards: queue.slice(1) };
+        return drainDialRewards(s, log);
+      }
       const context = { remaining: next.remaining, count: next.count };
       s = {
         ...s,
@@ -322,11 +336,11 @@ function applyWorldCardPersistentEffect(
     }
 
     case 'northern_heir': {
-      // Lowest threat player places a Hero on a region already containing a Hero
+      // Lowest threat player places a Hero on a non-ruined region already containing a Hero
       const heroRegions = REGION_ORDER.filter(r =>
-        s.regions[r]!.tokens.includes('hero')
+        !isRuined(s.regions[r]!) && s.regions[r]!.tokens.includes('hero')
       );
-      if (heroRegions.length > 0) {
+      if (heroRegions.length > 0 && s.tokenSupply['hero'] > 0) {
         const target = heroRegions[0]!;
         s = log.apply(s, { type: 'world_card_effect', subtype: 'northern_heir', power: lowest, regionId: target });
       }
@@ -346,11 +360,11 @@ function applyWorldCardPersistentEffect(
     }
 
     case 'chaos_countermeasures': {
-      // Lowest threat places a Ratmen on any region with 1+ Chaos Stone
+      // Lowest threat places a Ratmen on any non-ruined region with 1+ Chaos Stone
       const eligible = REGION_ORDER.filter(r =>
-        s.regions[r]!.tokens.includes('chaos_stone')
+        !isRuined(s.regions[r]!) && s.regions[r]!.tokens.includes('chaos_stone')
       );
-      if (eligible.length > 0) {
+      if (eligible.length > 0 && s.tokenSupply['ratmen'] > 0) {
         const target = eligible[0]!;
         s = log.apply(s, { type: 'world_card_effect', subtype: 'chaos_countermeasures', power: lowest, regionId: target });
       }
@@ -359,7 +373,7 @@ function applyWorldCardPersistentEffect(
 
     case 'great_exorcism': {
       // Remove all Cultists from regions with Event tokens;
-      // then move all Event tokens to region with most corruption
+      // then move all Event tokens to non-ruined region with most corruption
       const eventRegions = REGION_ORDER.filter(r =>
         s.regions[r]!.tokens.includes('event')
       );
@@ -370,8 +384,11 @@ function applyWorldCardPersistentEffect(
         }
       }
 
-      // Move all event tokens to region with most corruption
-      const mostCorrupt = REGION_ORDER.reduce((best, r) => {
+      const nonRuined = REGION_ORDER.filter(r => !isRuined(s.regions[r]!));
+      if (nonRuined.length === 0) break;
+
+      // Move all event tokens to non-ruined region with most corruption
+      const mostCorrupt = nonRuined.reduce((best, r) => {
         const c = Object.values(s.regions[r]!.corruptionTokens).reduce((a, b) => a + b, 0);
         const bc = Object.values(s.regions[best]!.corruptionTokens).reduce((a, b) => a + b, 0);
         return c > bc ? r : best;
@@ -556,9 +573,8 @@ function scoreRuinedRegions(
     const firstPlayers = sorted.filter(p => tokens[p] === maxTokens);
 
     if (firstPlayers.length >= 2) {
-      // Tie for first: split (first + second) / count, round down
-      const secondVP = sorted.length > firstPlayers.length ? regionVP.second : 0;
-      const shared = Math.floor((regionVP.first + secondVP) / firstPlayers.length);
+      // Tie for first: always split (first + second) / count, rounded down
+      const shared = Math.floor((regionVP.first + regionVP.second) / firstPlayers.length);
       s = log.apply(s, { type: 'ruination_scoring', regionId, cardIndex: region.ruinationCardIndex!, first: firstPlayers, firstVP: shared, second: [], secondVP: 0 });
     } else {
       let secondPlayers: Power[] = [];
@@ -709,7 +725,8 @@ function drawOneCard(
   if (deckIds.length === 0 && discardIds.length === 0) return state;
 
   if (deckIds.length === 0) {
-    deckIds = [...discardIds].reverse();
+    const rng = makeRng(state.rngSeed + state.actionCount * 31 + state.round * 97 + power.charCodeAt(0));
+    deckIds = shuffle(discardIds, rng);
     discardIds = [];
   }
 

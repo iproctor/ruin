@@ -1,4 +1,4 @@
-export { runMcts, runMctsWithStats, probeMctsSearch, type MctsStats, type TreeProbeStats, reportMctsStats, _mctsStats } from './mcts/search.js';
+export { runMcts, runMctsWithStats, probeMctsSearch, MCTS_SUBACTION_KINDS, MCTS_ACTION_KINDS, type MctsStats, type TreeProbeStats, reportMctsStats, _mctsStats } from './mcts/search.js';
 export { enumerateKillActions } from './mcts/hit-allocation.js';
 export { filterPointlessActions } from './mcts/filter-actions.js';
 export { evaluateState } from './evaluate.js';
@@ -24,7 +24,7 @@ export {
 } from './learn/action-canon.js';
 export { Mlp, type ModelJson, type MlpJson, type LinearJson, type DualHeadMlpJson, type GraphRegionJson } from './learn/mlp.js';
 export {
-  loadModel, loadModelForPower, loadPolicyModelForPower, loadModelsForPowers,
+  loadModel, loadModelForPower, setModelForPower, loadPolicyModelForPower, loadModelsForPowers,
   clearModel, clearPerPowerModels, hasModel, modelForPowerLoaded, hasPolicyHeadFor,
   evaluateAllPowersLearned,
 } from './learn/evaluator.js';

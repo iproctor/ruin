@@ -16,7 +16,7 @@ import {
 } from '@ruin/engine';
 import {
   runMcts, runMctsWithStats, greedyAction, extractFeatures, handCardIndices, POWERS, powerIndex,
-  canonicalActionIndex, ACTION_DIM, loadModelForPower, type ModelJson,
+  canonicalActionIndex, ACTION_DIM, Mlp, setModelForPower, MCTS_SUBACTION_KINDS, type ModelJson,
 } from '@ruin/ai';
 import { loadLearnedModelIfPresent } from './load-model.js';
 
@@ -175,27 +175,30 @@ if (winnerBonusWeight > 0) {
 
 const ALL_POWERS: Power[] = ['xarm', 'gormen', 'tenzen', 'lasha'];
 
-// Snapshot the live per-power models (loaded by loadLearnedModelIfPresent)
-// and the HOF pools BEFORE any HOF swap, so each game can pick its lineup
-// fresh. Empty pools = HOF inactive for that power.
-const livePerPowerModels: Partial<Record<Power, ModelJson>> = {};
-const hofModelsByPower: Partial<Record<Power, ModelJson[]>> = {};
+// Pre-compile live per-power models and HOF snapshots ONCE into Mlp instances
+// so per-game HOF swaps reuse native handles without re-parsing JSON or
+// leaking C-heap buffers.
+const livePerPowerModels: Partial<Record<Power, Mlp>> = {};
+const hofModelsByPower: Partial<Record<Power, Mlp[]>> = {};
 {
   const dataDir = path.resolve('packages/ai/data');
   for (const p of ALL_POWERS) {
     const live = path.join(dataDir, `model_${p}.json`);
     if (fs.existsSync(live)) {
-      try { livePerPowerModels[p] = JSON.parse(fs.readFileSync(live, 'utf-8')) as ModelJson; }
-      catch { /* malformed file — fall through to shared model */ }
+      try {
+        const compiled = Mlp.fromJson(JSON.parse(fs.readFileSync(live, 'utf-8')) as ModelJson);
+        livePerPowerModels[p] = compiled;
+        setModelForPower(p, compiled);
+      } catch { /* malformed file — fall through to shared model */ }
     }
     if (hofMix > 0) {
       const hofDir = path.join(dataDir, 'hof', p);
       if (fs.existsSync(hofDir)) {
         const files = fs.readdirSync(hofDir)
           .filter(f => f.endsWith('.json') && f !== 'manifest.json');
-        const pool: ModelJson[] = [];
+        const pool: Mlp[] = [];
         for (const f of files) {
-          try { pool.push(JSON.parse(fs.readFileSync(path.join(hofDir, f), 'utf-8')) as ModelJson); }
+          try { pool.push(Mlp.fromJson(JSON.parse(fs.readFileSync(path.join(hofDir, f), 'utf-8')) as ModelJson)); }
           catch { /* skip malformed */ }
         }
         if (pool.length > 0) {
@@ -268,12 +271,16 @@ const THREAT_MAX: Record<Power, number> = Object.fromEntries(
   ]),
 ) as Record<Power, number>;
 
+function dialProgressForPower(state: GameState, power: Power): number {
+  const ps = state.powers[power];
+  const dialMaxPos = Math.max(1, THREAT_DIALS[power].length - 1);
+  return Math.min(Math.max(ps.dialPosition / dialMaxPos, 0), 1.0);
+}
+
 /**
- * Per-power value target: continuous progress = max(vp/55, threat/threat_max),
- * clipped to 1.0. VP normalizer is 55 (not 50) so overshoot-in-ties produces a
- * non-saturated signal. Replaces the prior rank-decay scheme — winners reach
- * 1.0 naturally by hitting a threshold, losers' targets reflect actual
- * proximity to victory rather than a comparative ranking.
+ * Per-power value target: continuous progress = max(vp/55, dialPos/dialMaxPos),
+ * clipped to 1.0. Using dialPosition/(dialLen-1) cleanly separates "1 tick short
+ * of dial victory" from an actual dial victory (1.0).
  */
 function computeProgressTarget(state: GameState): number[] {
   const target = new Array<number>(POWERS.length).fill(0);
@@ -281,8 +288,8 @@ function computeProgressTarget(state: GameState): number[] {
     const power = POWERS[i]!;
     const ps = state.powers[power];
     const vpProgress = ps.victoryPoints / 55;
-    const threatProgress = ps.threatValue / THREAT_MAX[power];
-    target[i] = Math.min(Math.max(vpProgress, threatProgress), 1.0);
+    const dialProgress = dialProgressForPower(state, power);
+    target[i] = Math.min(Math.max(vpProgress, dialProgress), 1.0);
   }
   return target;
 }
@@ -338,8 +345,9 @@ function computeRankTarget(state: GameState): number[] | null {
   const winnerSet = new Set<Power>(state.winners);
   const scores = POWERS.map((p, i) => {
     const ps = state.powers[p];
-    const progress = Math.max(ps.victoryPoints / 55, ps.threatValue / THREAT_MAX[p]);
-    return { i, score: (winnerSet.has(p) ? 1000 : 0) + progress };
+    const progress = Math.max(ps.victoryPoints / 55, dialProgressForPower(state, p));
+    // Co-winners tie identically at 1000 so they share the average top rank (e.g. 0.83 / 0.83).
+    return { i, score: winnerSet.has(p) ? 1000 : progress };
   });
   scores.sort((a, b) => b.score - a.score);
   const target = new Array<number>(POWERS.length).fill(0);
@@ -525,20 +533,7 @@ function improvedPolicyTarget(
     .filter(r => r.visits > 0);
 }
 
-// ── Subaction kinds that go through MCTS (anything strategic, not stylistic) ─
-
-const MCTS_SUBACTION_KINDS = new Set<string>([
-  'battle_hit_assignment',
-  'tenzen_discard',
-  'dial_place_token',
-  'dial_remove_corruption',
-  'dial_remove_world_token',
-  'upgrade_choice',
-  'world_choice',
-  'hero_removal',
-  'corruption_harvest_choice',
-  'card_on_play_choice',
-]);
+// ── Subaction kinds imported from @ruin/ai (MCTS_SUBACTION_KINDS) ────────────
 
 // ── One game ─────────────────────────────────────────────────────────────────
 
@@ -562,14 +557,12 @@ function logCollectError(seed: number, kind: string, state: GameState, pending: 
 function runGame(seed: number): GameResult {
   const samples: Sample[] = [];
   let policySamples = 0;
-  // Deterministic per-game RNG, shared by HOF lineup selection and τ=1
-  // visit-proportional move sampling so a re-run of the same seed reproduces
-  // the same trajectory. Linear-congruential — quality is fine for biased
-  // sampling.
-  let rngState = (seed * 2654435761) >>> 0;
+  // Deterministic per-game RNG using 32-bit Math.imul to avoid float53 precision
+  // loss on large seeds, and / 0x100000000 so output stays strictly in [0, 1).
+  let rngState = Math.imul(seed | 0, 2654435761) >>> 0;
   const rand = (): number => {
-    rngState = (rngState * 1664525 + 1013904223) >>> 0;
-    return rngState / 0xffffffff;
+    rngState = (Math.imul(rngState, 1664525) + 1013904223) >>> 0;
+    return rngState / 0x100000000;
   };
 
   // τ=1 affects ONE power per game (the "explorer"). Other 3 powers play
@@ -579,10 +572,9 @@ function runGame(seed: number): GameResult {
   const explorerPower: Power = ALL_POWERS[Math.floor(rand() * ALL_POWERS.length)]!;
 
   // HOF lineup: per power, with probability hofMix replace the live model
-  // with a random HOF snapshot for that power. Live model is the default.
-  // Models persist between games, so we always re-load every power's choice
-  // at the start of each game (no carry-over from the previous game's HOF
-  // selection).
+  // with a random pre-compiled HOF snapshot for that power. Track swapped
+  // powers so their turns never record policy targets onto the live model.
+  const hofSwappedPowers = new Set<Power>();
   if (hofMix > 0) {
     const swaps: string[] = [];
     for (const p of ALL_POWERS) {
@@ -590,10 +582,11 @@ function runGame(seed: number): GameResult {
       const useHof = pool && pool.length > 0 && rand() < hofMix;
       if (useHof) {
         const pick = pool![Math.floor(rand() * pool!.length)]!;
-        loadModelForPower(p, pick);
+        setModelForPower(p, pick);
+        hofSwappedPowers.add(p);
         swaps.push(p);
       } else if (livePerPowerModels[p]) {
-        loadModelForPower(p, livePerPowerModels[p]!);
+        setModelForPower(p, livePerPowerModels[p]!);
       }
     }
     if (swaps.length > 0 && seed % 8 === 0) {
@@ -634,9 +627,13 @@ function runGame(seed: number): GameResult {
         // ~15-35% of explorer moves that happened to draw a full search.
         // (shouldRunFullSearch is still called first so the rand() stream is
         // consumed identically for explorers and non-explorers.)
-        const explorerTempMove = tempRounds > 0 && state.round <= tempRounds
+        const isHofSwapped = hofSwappedPowers.has(pending.waitingFor);
+        const explorerTempMove = !isHofSwapped && tempRounds > 0 && state.round <= tempRounds
           && pending.waitingFor === explorerPower;
-        const fullSearch = shouldRunFullSearch(state, pending.waitingFor, rand) || explorerTempMove;
+        const rawFullSearch = shouldRunFullSearch(state, pending.waitingFor, rand) || explorerTempMove;
+        // Skip recording policy targets (and expensive full search) for
+        // HOF-swapped powers so historical snapshots never pollute the live policy.
+        const fullSearch = !isHofSwapped && rawFullSearch;
         fullSearchForSample = fullSearch;
         if (fullSearch) {
           const stats = runMctsWithStats(state, pending.waitingFor, {
@@ -782,6 +779,12 @@ for (let i = 0; i < gameCount; i++) {
   const t0 = Date.now();
   const { samples, policySamples, winners, rounds, target, complete, stopReason, actionCount, finalVp, finalThreat, ruinationCount } = runGame(seed);
   const elapsed = ((Date.now() - t0) / 1000).toFixed(1);
+
+  // Skip writing crashed/incomplete games so broken trajectories never pollute training.
+  if (!complete) {
+    console.warn(`  ! skipping incomplete game ${i + 1}/${gameCount} (seed ${seed}, reason=${stopReason}, ${rounds}r, ${actionCount} actions)`);
+    continue;
+  }
 
   for (const s of samples) {
     const row: {

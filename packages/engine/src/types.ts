@@ -37,6 +37,7 @@ export interface FollowerInstance {
   class: FollowerClass;
   regionId: RegionId | null;  // null = in reserve
   controlledBy: Power | null; // non-null when Enthrallment/Rapture active
+  controlSource?: 'musk' | 'rapture' | null; // distinguishes Narcotic Musk vs Rapture upgrade control
   tipped: boolean;            // killed this battle round, awaiting removal
   protected: boolean;         // Fate's Aegis: cannot be killed in battle this round
   warFrenzyHits: number;      // partial hits from War Frenzy; count toward Xarm's defense threshold only
@@ -246,7 +247,7 @@ export type GameEvent =
 
 
   // ── Summoning ────────────────────────────────────────────────────────────────
-  | { type: 'summon_figure'; power: Power; followerId: string; followerClass: FollowerClass; toRegion: RegionId; fromRegion: RegionId | null; cost: number }
+  | { type: 'summon_figure'; power: Power; followerId: string; followerClass: FollowerClass; toRegion: RegionId; fromRegion: RegionId | null; cost: number; usedFreeRedeploy?: boolean }
   | { type: 'play_card'; power: Power; cardId: string; cardName: string; toRegion: RegionId; slotIndex: 0 | 1; cost: number }
   | { type: 'summoning_pass'; power: Power }
   | { type: 'apprentice_choice'; followerId: string; fromRegion: RegionId; toRegion: RegionId; carry: boolean }

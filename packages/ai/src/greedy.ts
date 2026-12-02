@@ -1,10 +1,11 @@
 import type { GameState, Action, Power } from '@ruin/engine';
-import { applyAction, getLegalActions, enumerateBattleHitStrategies } from '@ruin/engine';
+import { applyAction, getLegalActions } from '@ruin/engine';
 import { evaluateState } from './evaluate.js';
+import { enumerateKillActions } from './mcts/hit-allocation.js';
 
 function actionsForGreedy(state: GameState, power: Power): Action[] {
   if (state.pendingAction?.actionKind === 'battle_hit_assignment') {
-    return enumerateBattleHitStrategies(state, power);
+    return enumerateKillActions(state, power);
   }
   return getLegalActions(state, power);
 }

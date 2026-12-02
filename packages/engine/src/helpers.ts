@@ -151,6 +151,26 @@ export function isWorldCardActive(state: GameState, cardId: string): boolean {
   return state.worldTrack.slot1 === cardId || state.worldTrack.slot2 === cardId;
 }
 
+/** True when Tenzen's Changer of Fate (Null Weave) is played in `regionId`. */
+export function hasChangerOfFate(state: GameState, regionId: RegionId): boolean {
+  return state.regions[regionId]!.chaosCards.some(c => c?.cardId === 'tenzen_changer_of_fate');
+}
+
+/** Number of active copies of `cardId` in `regionId` (0 if cancelled by Changer of Fate). */
+export function countRegionCard(state: GameState, regionId: RegionId, cardId: string): number {
+  if (cardId !== 'tenzen_changer_of_fate' && hasChangerOfFate(state, regionId)) return 0;
+  let count = 0;
+  for (const c of state.regions[regionId]!.chaosCards) {
+    if (c?.cardId === cardId) count++;
+  }
+  return count;
+}
+
+/** True when Xarm's War Cry is active (and not cancelled by Changer of Fate) in `regionId`. */
+export function isWarCryActive(state: GameState, regionId: RegionId): boolean {
+  return countRegionCard(state, regionId, 'xarm_war_cry') > 0;
+}
+
 // ─── Immutable state helpers ──────────────────────────────────────────────────
 
 export function updateRegion(state: GameState, regionId: RegionId, update: Partial<RegionState>): GameState {

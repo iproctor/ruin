@@ -50,7 +50,7 @@ for (let w = 0; w < effectiveWorkers; w++) {
   slices.push({
     start: cursor,
     count,
-    out: path.resolve(`packages/ai/data/training_w${w}.jsonl`),
+    out: path.resolve(`packages/ai/data/.training_p${process.pid}_w${w}.jsonl`),
   });
   cursor += count;
 }
@@ -112,7 +112,13 @@ const results = await Promise.all(processes);
 
 const failed = results.filter(r => !r.ok);
 if (failed.length > 0) {
-  console.error(`\n${failed.length} workers failed.`);
+  console.error(`\n${failed.length} worker(s) failed — aborting batch.`);
+  for (const s of slices) {
+    if (fs.existsSync(s.out)) {
+      try { fs.unlinkSync(s.out); } catch { /* ignore */ }
+    }
+  }
+  process.exit(1);
 }
 
 // Concatenate outputs
@@ -128,7 +134,11 @@ for (const s of slices) {
   }
   fs.unlinkSync(s.out);
 }
-writeStream.end();
+await new Promise<void>((resolve, reject) => {
+  writeStream.on('finish', resolve);
+  writeStream.on('error', reject);
+  writeStream.end();
+});
 
 const elapsed = ((Date.now() - t0) / 1000).toFixed(1);
 console.log(`\n${totalLines} samples → ${outPath}  (${elapsed}s)\n`);

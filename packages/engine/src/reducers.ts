@@ -93,7 +93,18 @@ function applyActionSwitch(s: GameState, action: Action): ApplyResult {
       const p = s.powers[action.power as Power]!;
       const ctx = s.pendingAction?.context ?? {};
       const required = (ctx['count'] as number) ?? Math.min(2, p.hand.length);
-      const toDiscard = action.cardIds.filter(id => p.hand.includes(id)).slice(0, required);
+      // Validate card multiplicity against actual hand copies
+      const handCounts = new Map<string, number>();
+      for (const c of p.hand) handCounts.set(c, (handCounts.get(c) ?? 0) + 1);
+      const toDiscard: string[] = [];
+      for (const id of action.cardIds) {
+        if (toDiscard.length >= required) break;
+        const rem = handCounts.get(id) ?? 0;
+        if (rem > 0) {
+          handCounts.set(id, rem - 1);
+          toDiscard.push(id);
+        }
+      }
       // Return to the power that played Meddling of Rats (stored in context)
       const returnTo = (ctx['returnTo'] as Power) ?? action.power as Power;
       const log = new GameLog();
@@ -126,6 +137,7 @@ function applyActionSwitch(s: GameState, action: Action): ApplyResult {
       if (!reward || reward.kind !== 'place_token') throw new Error('No place_token reward pending');
       const region = s.regions[action.regionId];
       if (!region || region.ruinationCardIndex !== null) throw new Error(`Cannot place token on ${action.regionId}`);
+      if (s.tokenSupply[reward.tokenType] <= 0) throw new Error(`No ${reward.tokenType} remaining in supply`);
       s = {
         ...s,
         pendingAction: null,

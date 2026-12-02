@@ -158,9 +158,9 @@ describe('ruined region scoring', () => {
     const vpXBefore = s.powers.xarm!.victoryPoints;
     const vpGBefore = s.powers.gormen!.victoryPoints;
     const { state } = resolveEndPhase(s);
-    // Tied first with no second-place player: floor((6+0)/2) = 3 each
-    expect(state.powers.xarm!.victoryPoints).toBe(vpXBefore + 3);
-    expect(state.powers.gormen!.victoryPoints).toBe(vpGBefore + 3);
+    // Tied first always splits (first + second) / count: floor((6+3)/2) = 4 each
+    expect(state.powers.xarm!.victoryPoints).toBe(vpXBefore + 4);
+    expect(state.powers.gormen!.victoryPoints).toBe(vpGBefore + 4);
   });
 
   test('end-phase ruination scoring runs when region is ruined via corruption phase (regression)', () => {

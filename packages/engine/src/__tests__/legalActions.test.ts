@@ -156,10 +156,10 @@ describe('world_card_effect', () => {
     expect(actions.some(a => (a as any).choices.cardId === 'xarm_war_frenzy')).toBe(true);
   });
 
-  test('Eastern Armistice enumerates removable figures in the pending region', () => {
+  test('Eastern Armistice enumerates unique removable figures in the pending region (dedupes identical)', () => {
     let s = placeFollower(makeState(), 'xarm', 'cultist', 'norrsund');
     s = placeFollower(s, 'xarm', 'cultist', 'norrsund');
-    const ids = followersInRegion(s, 'norrsund', 'xarm').map(f => f.id);
+    s = placeFollower(s, 'xarm', 'warrior', 'norrsund');
     s = {
       ...s,
       pendingAction: {
@@ -169,8 +169,13 @@ describe('world_card_effect', () => {
       },
     };
     const actions = getLegalActions(s, 'xarm').filter(a => a.kind === 'world_card_effect');
+    // 2 identical cultists dedupe to 1, plus 1 warrior = 2 unique choices
     expect(actions).toHaveLength(2);
-    expect(actions.map(a => (a as any).choices.followerId).sort()).toEqual(ids.sort());
+    const chosenClasses = actions.map(a => {
+      const fid = (a as any).choices.followerId;
+      return followersInRegion(s, 'norrsund', 'xarm').find(f => f.id === fid)!.class;
+    }).sort();
+    expect(chosenClasses).toEqual(['cultist', 'warrior']);
   });
 });
 
@@ -358,5 +363,35 @@ describe('card_on_play_choice', () => {
     expect(actions.some(a =>
       a.kind === 'card_on_play_choice' && (a as any).cardId === 'lasha_narcotic_musk',
     )).toBe(true);
+  });
+
+  test('Meddling of Rats skips empty-handed opponents when another opponent in region has cards', () => {
+    let s = placeFollower(makeState(), 'xarm', 'cultist', 'norrsund');
+    s = placeFollower(s, 'gormen', 'cultist', 'norrsund');
+    s = giveCards(s, 'xarm', []);
+    s = giveCards(s, 'gormen', ['gormen_decay']);
+    s = {
+      ...s,
+      pendingAction: {
+        waitingFor: 'tenzen',
+        actionKind: 'card_on_play_choice',
+        context: { cardId: 'tenzen_the_meddling_of_rats', regionId: 'norrsund' },
+      },
+    };
+    const actions = getLegalActions(s, 'tenzen');
+    expect(actions).toHaveLength(1);
+    expect((actions[0] as any).choices?.targetPower).toBe('gormen');
+  });
+
+  test('tenzen_discard never offers tenzen_siphon_power for discard', () => {
+    let s = giveCards(makeState(), 'tenzen', ['tenzen_siphon_power', 'tenzen_shimmer']);
+    s = {
+      ...s,
+      phase: 'end',
+      pendingAction: { waitingFor: 'tenzen', actionKind: 'tenzen_discard', context: {} },
+    };
+    const actions = getLegalActions(s, 'tenzen');
+    expect(actions.some(a => a.kind === 'tenzen_discard' && (a as any).cardId === 'tenzen_siphon_power')).toBe(false);
+    expect(actions.some(a => a.kind === 'tenzen_discard' && (a as any).cardId === 'tenzen_shimmer')).toBe(true);
   });
 });

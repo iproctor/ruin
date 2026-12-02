@@ -787,7 +787,6 @@ def main() -> int:
                             seed=args.seed, policy_hidden=args.policy_hidden,
                             scalar_value=args.scalar_value, activation=args.activation)
     if args.arch == "mlp" and args.warm_start:
-        warm_loaded = True
         with open(args.warm_start) as wf:
             old = json.load(wf)
         # v5 bundle: extract sub-model for the target power
@@ -796,6 +795,7 @@ def main() -> int:
         if old.get("version") == 3:
             old_feature_dim = int(old.get("featureDim", 0))
             trunk_mismatch = False
+            staged_trunk: list[tuple[int, np.ndarray, np.ndarray]] = []
             for li, lj in enumerate(old["layers"][:2]):
                 W = np.array(lj["W"], dtype=np.float32)
                 b = np.array(lj["b"], dtype=np.float32)
@@ -810,12 +810,12 @@ def main() -> int:
                     print(f"[warm-start] trunk W{li+1} shape {W.shape} ≠ current {cur_W.shape} — fresh init for trunk")
                     trunk_mismatch = True
                     break
-                setattr(model, f"W{li+1}", W)
-                setattr(model, f"b{li+1}", b)
-            if trunk_mismatch:
-                # Re-init trunk randomly; the value/policy head logic below will
-                # see size mismatches and also fall through to fresh init.
-                pass
+                staged_trunk.append((li, W, b))
+            if not trunk_mismatch:
+                warm_loaded = True
+                for li, W, b in staged_trunk:
+                    setattr(model, f"W{li+1}", W)
+                    setattr(model, f"b{li+1}", b)
             vl = old["layers"][2]
             old_Wv = np.array(vl["W"], dtype=np.float32)
             old_bv = np.array(vl["b"], dtype=np.float32)

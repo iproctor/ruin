@@ -131,7 +131,7 @@ function board(s: GameState, me: Power): string {
     return `${PI[p]} vp${ps.victoryPoints} thr${ps.threatValue}(${ps.dialPosition}/${dial.length - 1},next ${nextS}) pp${ps.powerPoints} hand${ps.hand.length}${ps.upgradesInPlay.length ? ' up:' + ps.upgradesInPlay.map(u => String(UPGRADE_BY_ID[u]?.name ?? u).split(' ')[0]).join(',') : ''}`;
   }).join(' | '));
   const mine = s.powers[me];
-  L.push(`hand: ${mine.hand.map(c => `${CARD_BY_ID[c]?.shortName}(${CARD_BY_ID[c]?.cost})`).join(' ') || '-'} | reserve: ${['cultist', 'warrior', 'incarnation'].map(k => k[0] + mine.followers.filter(f => f.class === k && f.regionId === null).length).join('')}`);
+  L.push(`hand: ${mine.hand.map(c => `${CARD_BY_ID[c]?.shortName}(${CARD_BY_ID[c]?.cost})`).join(' ') || '-'} | reserve: ${['cultist', 'warrior', 'incarnation'].map(k => (k[0] ?? '') + mine.followers.filter(f => f.class === k && f.regionId === null).length).join('')}`);
   return L.join('\n');
 }
 

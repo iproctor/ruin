@@ -451,11 +451,13 @@ async function syncModels() {
   for (const sub of ['hof', 'ref']) {
     const d = join(DATA_DIR, sub);
     if (!existsSync(d)) continue;
-    for (const fn of readdirSync(d)) {
-      const rel = `${sub}/${fn}`;
+    // Recurse into subdirectories (e.g. hof/<power>/) so evicted HOF snapshots
+    // are actually pruned instead of persisting forever on workers.
+    for (const full of walkFiles(d)) {
+      const rel = relative(DATA_DIR, full).split('\\').join('/');
       if (!manifest[rel]) {
         try {
-          unlinkSync(join(d, fn));
+          unlinkSync(full);
         } catch {}
       }
     }
@@ -648,10 +650,13 @@ async function runCoordTask(claim) {
     PROGRESS_TARGET_MODE: String(cfg.progress_target_mode ?? 'relative'),
     XARM_CLOCK_PENALTY: String(cfg.xarm_clock_penalty ?? 0.25),
     NON_XARM_FIELD_PENALTY: String(cfg.non_xarm_field_penalty ?? 0.125),
-    RUIN_PRESSURE_LAMBDA: String(cfg.ruin_pressure_lambda ?? 0.08),
+    RUIN_PRESSURE_LAMBDA: String(cfg.ruin_pressure_lambda ?? 0),
     RUIN_PRESSURE_MAX_ROUND: String(cfg.ruin_pressure_max_round ?? 3),
     XARM_TARGET_MODE: String(cfg.xarm_target_mode ?? 'rank'),
     WINNER_BONUS_WEIGHT: String(cfg.winner_bonus_weight ?? 0.2),
+    ...(cfg.tenzen_lasha_field_penalty !== undefined ? { TENZEN_LASHA_FIELD_PENALTY: String(cfg.tenzen_lasha_field_penalty) } : {}),
+    ...(cfg.tenzen_lasha_winner_bonus !== undefined ? { TENZEN_LASHA_WINNER_BONUS: String(cfg.tenzen_lasha_winner_bonus) } : {}),
+    ...(cfg.relative_target_gain !== undefined ? { RELATIVE_TARGET_GAIN: String(cfg.relative_target_gain) } : {}),
   };
 
   const tmpDir = mkdtempSync(join(STATE_DIR, `coord_${task}_`));
@@ -712,8 +717,8 @@ async function runCoordTask(claim) {
       const games = Number(cfg.games_per_box ?? 16);
       const mctsIter = Number(cfg.mcts_iter ?? 1000);
       const fname = isBase
-        ? `bench_baseline_W${workerId}_b${String(batch).padStart(5, '0')}_t${tsInt}.json`
-        : `bench_h2h_${power}_W${workerId}_b${String(batch).padStart(5, '0')}_t${tsInt}.json`;
+        ? `bench_baseline_iter${cfgIter}_W${workerId}_b${String(batch).padStart(5, '0')}_t${tsInt}.json`
+        : `bench_h2h_${power}_iter${cfgIter}_W${workerId}_b${String(batch).padStart(5, '0')}_t${tsInt}.json`;
       const outFile = join(tmpDir, fname);
       log(`▶ coord ${task} ${power} b=${batch} (${games}g, seed=${seed}, iter=${mctsIter})`);
       const cmd = [
@@ -736,7 +741,12 @@ async function runCoordTask(claim) {
       const r = await runCmd(cmd, { cwd: REPO_DIR, env, timeoutSec: 2400 });
       if (r.rc === 0 && existsSync(outFile)) {
         const dest = isBase ? 'bench_inbox_baseline' : `bench_inbox_${power}`;
-        const qs = new URLSearchParams({ dest, filename: fname, worker_id: String(workerId) });
+        const qs = new URLSearchParams({
+          dest,
+          filename: fname,
+          worker_id: String(workerId),
+          iter: String(cfgIter),
+        });
         await uploadFile(`/api/coord/upload?${qs}`, outFile);
         log(`  ✓ uploaded ${fname} (${r.elapsed.toFixed(1)}s)`);
       } else {

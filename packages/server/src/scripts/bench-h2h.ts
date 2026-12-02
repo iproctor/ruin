@@ -25,7 +25,7 @@ import {
   type GameState, type Action, type Power,
 } from '@ruin/engine';
 import {
-  runMcts, greedyAction, loadModelForPower, type ModelJson,
+  runMcts, greedyAction, loadModelForPower, MCTS_SUBACTION_KINDS, type ModelJson,
 } from '@ruin/ai';
 
 const args = process.argv.slice(2);
@@ -81,12 +81,7 @@ for (const p of ALL_POWERS) {
 const tag = baselineMode ? '[baseline]' : '[h2h]';
 console.log(`${tag} lineup: ${ALL_POWERS.map(p => `${p}=${path.basename(lineup[p])}`).join(' ')}`);
 
-const MCTS_SUBACTION_KINDS = new Set<string>([
-  'battle_hit_assignment', 'tenzen_discard', 'dial_place_token',
-  'dial_remove_corruption', 'dial_remove_world_token', 'upgrade_choice',
-  'world_choice', 'hero_removal', 'corruption_harvest_choice',
-  'card_on_play_choice',
-]);
+// Subaction kinds imported from @ruin/ai (MCTS_SUBACTION_KINDS).
 
 interface GameOutcome {
   winners: Power[];

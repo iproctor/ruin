@@ -3,7 +3,8 @@ import { eq, and, asc, inArray, sql } from 'drizzle-orm';
 import { v4 as uuidv4 } from 'uuid';
 import { createInitialState, applyAction, applyActionForPreview, autoAdvance, getLegalActions, enumerateBattleHitStrategies, GameLog, maskEvents } from '@ruin/engine';
 import type { GameState, Power, Action, PlayerType, GameEvent, CompanionOptions } from '@ruin/engine';
-import { greedyAction } from '@ruin/ai';
+import { greedyAction, MCTS_ACTION_KINDS } from '@ruin/ai';
+import { loadLearnedModelIfPresent } from '../scripts/load-model.js';
 import { db } from '../db/client.js';
 import { games, gamePlayers, chatMessages, gameEvents, lobbyPlayers, invitations, users } from '../db/schema.js';
 import { broadcast, broadcastEvents } from './sse.js';
@@ -33,22 +34,13 @@ export interface AiSlot { power: string | null; locked: boolean }
 
 const ALL_POWERS_LIST: Power[] = ['xarm', 'gormen', 'tenzen', 'lasha'];
 
-// Action kinds the AI runs MCTS for (vs greedy). Must match
-// MCTS_SUBACTION_KINDS in collect-data.ts plus summoning_action — the
-// strategy training saw must be the strategy gameplay uses.
-const MCTS_ACTION_KINDS = new Set<string>([
-  'summoning_action',
-  'battle_hit_assignment',
-  'tenzen_discard',
-  'dial_place_token',
-  'dial_remove_corruption',
-  'dial_remove_world_token',
-  'upgrade_choice',
-  'world_choice',
-  'hero_removal',
-  'corruption_harvest_choice',
-  'card_on_play_choice',
-]);
+// Lazy one-shot model load on main thread in case greedyAction fallback is ever used.
+let mainThreadModelLoaded = false;
+function ensureMainThreadModelLoaded(): void {
+  if (mainThreadModelLoaded) return;
+  mainThreadModelLoaded = true;
+  try { loadLearnedModelIfPresent(); } catch { /* non-fatal */ }
+}
 
 function normalizeAiSlots(raw: unknown): AiSlot[] {
   if (!Array.isArray(raw)) return [];
@@ -247,6 +239,7 @@ async function maybeRunAiTurns(gameId: string, state: GameState, currentSeq: num
       if (MCTS_ACTION_KINDS.has(current.pendingAction!.actionKind)) {
         action = await runMctsInWorker(current, waitingFor);
       } else {
+        ensureMainThreadModelLoaded();
         action = greedyAction(current, waitingFor);
       }
     } catch (err) {

@@ -71,11 +71,14 @@ function applyEventInner(state: GameState, event: GameEvent): GameState {
     // Turn advancement is handled by awaiting_action events, not here.
     case 'summon_figure': {
       let s = moveFigure(state, event.power, event.followerId, event.toRegion, event.fromRegion, event.cost);
-      // Track Plaguecarrier free redeploy (once per figure per round)
-      if (event.cost === 0 && event.power === 'gormen' && event.followerClass === 'cultist' &&
+      // Track Plaguecarrier free redeploy (once per figure per round), including
+      // when Stasis Web adds +2 cost on top of the free redeploy base cost.
+      if ((event.usedFreeRedeploy || event.cost === 0) && event.power === 'gormen' && event.followerClass === 'cultist' &&
           s.powers['gormen']!.upgradesInPlay.includes('gormen_plaguecarriers_up')) {
         const gp = s.powers['gormen']!;
-        s = patchPower(s, 'gormen', { freeRedeployIds: [...(gp.freeRedeployIds ?? []), event.followerId] });
+        if (!(gp.freeRedeployIds ?? []).includes(event.followerId)) {
+          s = patchPower(s, 'gormen', { freeRedeployIds: [...(gp.freeRedeployIds ?? []), event.followerId] });
+        }
       }
       // Tempo signal: cumulative non-pass summoning actions this game.
       const sp = s.powers[event.power]!;
@@ -156,7 +159,7 @@ function applyEventInner(state: GameState, event: GameEvent): GameState {
     case 'peasant_claimed':
       return claimPeasant(state, event.regionId, event.power);
     case 'rapture_control':
-      return setControlledBy(state, event.targetId, 'lasha');
+      return setControlledBy(state, event.targetId, 'lasha', 'rapture');
     case 'heartrippers_corruption':
       return addCorruption(state, event.regionId, 'xarm', event.tokens);
     case 'dial_counter': {
@@ -207,8 +210,11 @@ function applyEventInner(state: GameState, event: GameEvent): GameState {
       });
     case 'dial_vp':
       return scoreVP(state, event.power, event.vp);
-    case 'dial_victory':
-      return { ...state, winners: [event.power], winCondition: 'threat_dial', phase: 'completed' };
+    case 'dial_victory': {
+      const existing = state.winCondition === 'threat_dial' && state.winners ? state.winners : [];
+      const nextWinners = existing.includes(event.power) ? existing : [...existing, event.power];
+      return { ...state, winners: nextWinners, winCondition: 'threat_dial', phase: 'completed' };
+    }
     case 'card_drawn':
       return drawCard(state, event.power, event.cardId, event.deckIds, event.discardIds);
 
@@ -468,7 +474,9 @@ function killFigure(state: GameState, _regionId: RegionId, followerId: string): 
     if (fig) {
       return patchPower(state, power, {
         followers: state.powers[power]!.followers.map(f =>
-          f.id === followerId ? { ...f, regionId: null, controlledBy: null, tipped: false, warFrenzyHits: 0 } : f
+          f.id === followerId
+            ? { ...f, regionId: null, controlledBy: null, controlSource: null, tipped: false, warFrenzyHits: 0 }
+            : f
         ),
       });
     }
@@ -493,19 +501,38 @@ function removeFigure(state: GameState, regionId: RegionId, followerId: string):
 }
 
 function claimPeasant(state: GameState, regionId: RegionId, power: Power): GameState {
-  let s = removeToken(state, regionId, 'peasant');
+  // Claimed peasants are held by the claiming power (for Peasant Harvest) and
+  // are NOT returned to the board's tokenSupply.
+  const region = state.regions[regionId]!;
+  const idx = region.tokens.indexOf('peasant');
+  if (idx === -1) return state;
+  const tokens = [...region.tokens];
+  tokens.splice(idx, 1);
+  let s: GameState = {
+    ...state,
+    regions: { ...state.regions, [regionId]: { ...region, tokens } },
+  };
   s = patchPower(s, power, { claimedPeasants: s.powers[power]!.claimedPeasants + 1 });
   return s;
 }
 
-function setControlledBy(state: GameState, followerId: string, controller: Power | null): GameState {
+function setControlledBy(
+  state: GameState,
+  followerId: string,
+  controller: Power | null,
+  source: 'musk' | 'rapture' | null = null,
+): GameState {
   // Find which power owns this figure and update followers
   for (const power of state.activePowers) {
     const p = state.powers[power]!;
     const fig = p.followers.find(f => f.id === followerId);
     if (fig) {
       return patchPower(state, power, {
-        followers: p.followers.map(f => f.id === followerId ? { ...f, controlledBy: controller } : f),
+        followers: p.followers.map(f =>
+          f.id === followerId
+            ? { ...f, controlledBy: controller, controlSource: controller ? source : null }
+            : f
+        ),
       });
     }
   }
@@ -579,7 +606,7 @@ function applyCardEffect(
       return s;
     }
     case 'narcotic_musk':
-      return setControlledBy(state, event.followerId, 'lasha');
+      return setControlledBy(state, event.followerId, 'lasha', 'musk');
     case 'decay':
       return removeCorruption(state, event.regionId, event.power, 1);
     case 'siphon_power': {
@@ -620,10 +647,13 @@ function applyVileConsumption(
 ): GameState {
   let s = state;
 
-  // Remove gormen figures from this region (set regionId to null)
+  // Remove figures currently controlled by Gormen from this region (do NOT remove
+  // Gormen figures enthralled by Lasha via Narcotic Musk / Rapture).
   s = patchPower(s, 'gormen', {
     followers: s.powers['gormen']!.followers.map(f =>
-      f.regionId === regionId ? { ...f, regionId: null } : f
+      f.regionId === regionId && (f.controlledBy ?? f.power) === 'gormen'
+        ? { ...f, regionId: null, controlledBy: null, controlSource: null }
+        : f
     ),
   });
 

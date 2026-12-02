@@ -63,10 +63,13 @@ def main() -> int:
     members = list(manifest.get('members', []))
     capacity = manifest.get('capacity', args.capacity)
 
-    snap = f'model_{args.power}_iter_{args.iter}.json'
-    snap_path = os.path.join(args.data_dir, snap)
+    snap_padded = f'model_{args.power}_iter_{args.iter:04d}.json'
+    snap_raw = f'model_{args.power}_iter_{args.iter}.json'
+    snap_path = os.path.join(args.data_dir, snap_padded)
     if not os.path.exists(snap_path):
-        print(f'[hof] snapshot {snap_path} not found — skipping')
+        snap_path = os.path.join(args.data_dir, snap_raw)
+    if not os.path.exists(snap_path):
+        print(f'[hof] snapshot {snap_padded} not found — skipping')
         return 0
 
     if any(m['iter'] == args.iter for m in members):
