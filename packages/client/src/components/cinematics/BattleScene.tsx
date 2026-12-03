@@ -70,7 +70,12 @@ export function FigureToken({ f, size, killed, enthralledBy, wounded, anchor }: 
   );
 }
 
-export default function BattleScene({ view, awaitingMe }: { view: BattleView; awaitingMe: boolean }) {
+export default function BattleScene({ view, awaitingMe, minimized = false, onToggleMinimize }: {
+  view: BattleView;
+  awaitingMe: boolean;
+  minimized?: boolean;
+  onToggleMinimize?: () => void;
+}) {
   const fx = useFx();
   const sound = useSound();
   const region = REGIONS[view.regionId];
@@ -121,11 +126,22 @@ export default function BattleScene({ view, awaitingMe }: { view: BattleView; aw
   const killCount = Object.keys(view.kills).length;
 
   return (
-    <div className="bs" key={view.key}>
-      <div className="bs-backdrop" style={art ? { backgroundImage: `url(${art})` } : undefined} />
-      <div className="bs-vignette" />
-      {killCount > 0 && <div key={`flash-${killCount}`} className="bs-flash" />}
-      <div className="bs-header">
+    <>
+      <div className={`bs ${minimized ? 'is-minimized' : ''}`} key={view.key}>
+        <div className="bs-backdrop" style={art ? { backgroundImage: `url(${art})` } : undefined} />
+        <div className="bs-vignette" />
+        {killCount > 0 && <div key={`flash-${killCount}`} className="bs-flash" />}
+        {onToggleMinimize && (
+          <button
+            type="button"
+            className="cin-min-btn"
+            onClick={onToggleMinimize}
+            title="Minimize battle overlay to inspect the board"
+          >
+            − View Board
+          </button>
+        )}
+        <div className="bs-header">
         <div className="bs-swords">⚔</div>
         <div className="bs-title">Battle for {region.name}</div>
         <div className="bs-sub">{lanes.map((l) => POWER_LABELS[l.power]).join(' · ')}</div>
@@ -223,6 +239,24 @@ export default function BattleScene({ view, awaitingMe }: { view: BattleView; aw
           {awaitingMe ? 'Choose your victims →' : `${POWER_LABELS[view.awaitingPower]} chooses victims…`}
         </div>
       )}
-    </div>
+      </div>
+      {minimized && onToggleMinimize && (
+        <div className="cin-dock-pill" style={{ ['--accent' as string]: view.awaitingPower ? POWER_COLORS[view.awaitingPower] : '#c68c5a' }}>
+          <span className="cin-dock-icon">⚔</span>
+          <span className="cin-dock-text">
+            Battle for {region.name}
+            {view.awaitingPower && (
+              <span className="cin-dock-sub">
+                {' · '}
+                {awaitingMe ? 'Choose victims →' : `${POWER_LABELS[view.awaitingPower]} chooses…`}
+              </span>
+            )}
+          </span>
+          <button type="button" className="cin-pill-btn is-primary" onClick={onToggleMinimize}>
+            Show Battle
+          </button>
+        </div>
+      )}
+    </>
   );
 }

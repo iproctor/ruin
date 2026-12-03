@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { useSettings, type AnimSpeed, type BoardView, type Graphics } from '../contexts/SettingsContext.js';
+import { useSettings, type AnimSpeed, type BoardView, type Graphics, type PauseMode } from '../contexts/SettingsContext.js';
 
 function Toggle({ label, on, onChange }: { label: string; on: boolean; onChange: (v: boolean) => void }) {
   return (
@@ -85,6 +85,7 @@ export default function SettingsMenu() {
           )}
           <Toggle label="Cinematics" on={settings.cinematics} onChange={(v) => update({ cinematics: v })} />
           <Choice<AnimSpeed> label="Pace" value={settings.animSpeed} options={[['slow', 'Slow'], ['normal', 'Normal'], ['fast', 'Fast']]} onChange={(v) => update({ animSpeed: v })} />
+          <Choice<PauseMode> label="Pause" value={settings.pauseMode} options={[['off', 'Off'], ['phase', 'Phase'], ['turn', 'Turn']]} onChange={(v) => update({ pauseMode: v })} />
           <div className="gset-title" style={{ marginTop: 10 }}>Sound</div>
           <Toggle label="Effects" on={settings.sound} onChange={(v) => update({ sound: v })} />
           <label className="gset-row">

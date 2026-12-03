@@ -1,8 +1,9 @@
 import { useEffect, useState, useCallback, useRef } from 'react';
-import type { GameState, GameEvent, Power } from '@ruin/engine';
+import type { GameState, GameEvent, Phase, Power } from '@ruin/engine';
 import { applyEvent } from '@ruin/engine';
 import { connectGameStream } from '../api/sse.js';
 import type { ChatMessage, StreamEvent } from '../api/sse.js';
+import type { PauseMode } from '../contexts/SettingsContext.js';
 
 export type { ChatMessage };
 
@@ -57,6 +58,11 @@ function getEventDuration(event: GameEvent): number {
 
 export type EventListener = (event: GameEvent, stateAfter: GameState | null) => void;
 
+export type PauseReason =
+  | { kind: 'aftermath' }
+  | { kind: 'phase'; nextPhase: Phase; round: number }
+  | { kind: 'turn'; power: Power };
+
 export interface GameStreamOptions {
   /** Override per-event pacing (ms to wait after applying the event). */
   eventDuration?: (event: GameEvent) => number;
@@ -64,6 +70,8 @@ export interface GameStreamOptions {
    *  card_on_play_choice teleport) should coalesce their immediate follow-ups
    *  into one state update so the board never reverts to pre-effect state. */
   myPowers?: Power[];
+  /** Optional pause cadence: 'off' (battle aftermath only), 'phase', or 'turn'. */
+  pauseMode?: PauseMode;
 }
 
 /** True if `event` is an immediate follow-up of `power`'s own summoning play
@@ -91,8 +99,10 @@ export interface GameStreamResult {
   connected: boolean;
   /** Call after submitting an action — syncs state and skips redundant SSE events. */
   syncAfterAction: (state: GameState, seq: number, events?: GameEvent[]) => void;
-  /** True when the queue is paused at a phase transition (battle → corruption). */
+  /** True when the queue is paused (aftermath, phase boundary, or turn boundary). */
   paused: boolean;
+  /** Why the queue is currently paused, or null when running. */
+  pauseReason: PauseReason | null;
   /** Resume the queue after a pause. */
   resume: () => void;
   /** Called synchronously for every event as the queue applies it (never batched). */
@@ -106,6 +116,8 @@ export function useGameStream(gameId: string, options?: GameStreamOptions): Game
   durationRef.current = options?.eventDuration;
   const myPowersRef = useRef<Power[]>(options?.myPowers ?? []);
   myPowersRef.current = options?.myPowers ?? [];
+  const pauseModeRef = useRef<PauseMode>(options?.pauseMode ?? 'off');
+  pauseModeRef.current = options?.pauseMode ?? 'off';
   const listeners = useRef(new Set<EventListener>());
   const hurryRef = useRef(false);
   const [state, setState]         = useState<GameState | null>(null);
@@ -124,9 +136,12 @@ export function useGameStream(gameId: string, options?: GameStreamOptions): Game
   // Buffer of SSE event batches, kept so syncAfterAction can replay events
   // that arrived before the HTTP response.
   const sseBuffer = useRef<{ seq: number; events: GameEvent[] }[]>([]);
-  const [paused, setPaused] = useState(false);
+  const [pauseReason, setPauseReason] = useState<PauseReason | null>(null);
+  const pauseReasonRef = useRef<PauseReason | null>(null);
   const pausedRef = useRef(false);
   const hadBattle = useRef(false);
+  const hadActivitySincePause = useRef(false);
+  const pendingTurnPause = useRef<Power | null>(null);
 
   const processNext = useCallback(() => {
     if (queue.current.length === 0) {
@@ -135,12 +150,78 @@ export function useGameStream(gameId: string, options?: GameStreamOptions): Game
       return;
     }
 
-    // Pause before corruption phase — but only if battles actually happened
     const peek = queue.current[0];
+
+    // 1) Pause before corruption phase — always active if battles happened.
     if (peek && peek.kind === 'event' && peek.event.type === 'phase_start' && peek.event.phase === 'corruption' && !pausedRef.current && hadBattle.current) {
       pausedRef.current = true;
-      setPaused(true);
+      const reason: PauseReason = { kind: 'aftermath' };
+      pauseReasonRef.current = reason;
+      setPauseReason(reason);
+      pendingTurnPause.current = null;
       return;
+    }
+
+    // 2) Phase boundary pause (when Pause = Phase or Turn).
+    if (
+      pauseModeRef.current !== 'off' &&
+      !pausedRef.current &&
+      hadActivitySincePause.current &&
+      peek &&
+      peek.kind === 'event' &&
+      peek.event.type === 'phase_start'
+    ) {
+      pausedRef.current = true;
+      const reason: PauseReason = { kind: 'phase', nextPhase: peek.event.phase, round: peek.event.round };
+      pauseReasonRef.current = reason;
+      setPauseReason(reason);
+      pendingTurnPause.current = null;
+      return;
+    }
+
+    // 3) Per-faction turn pause (when Pause = Turn): pause once an opponent's
+    //    summoning action and its immediate follow-up effects finish, right
+    //    before the next opponent acts. Skip pausing when handing control to
+    //    the local player (the game already stops for your input).
+    if (
+      pauseModeRef.current === 'turn' &&
+      !pausedRef.current &&
+      pendingTurnPause.current !== null &&
+      peek &&
+      peek.kind === 'event'
+    ) {
+      const nextEv =
+        peek.event.type === 'action_applied' && queue.current[1]?.kind === 'event'
+          ? queue.current[1].event
+          : peek.event;
+
+      const stillSameTurn =
+        nextEv.type === 'card_effect' ||
+        nextEv.type === 'apprentice_choice' ||
+        nextEv.type === 'narcotic_release' ||
+        nextEv.type === 'forced_discard' ||
+        (nextEv.type === 'awaiting_action' &&
+          nextEv.actionKind === 'card_on_play_choice' &&
+          nextEv.power === pendingTurnPause.current);
+
+      if (!stillSameTurn) {
+        const handingToMe =
+          nextEv.type === 'awaiting_action' &&
+          myPowersRef.current.includes(nextEv.power);
+        const isPhaseBoundary = nextEv.type === 'phase_start' || nextEv.type === 'round_start';
+        const isGameOver = nextEv.type === 'game_over';
+
+        if (handingToMe || isGameOver) {
+          pendingTurnPause.current = null;
+        } else if (!isPhaseBoundary) {
+          pausedRef.current = true;
+          const reason: PauseReason = { kind: 'turn', power: pendingTurnPause.current };
+          pauseReasonRef.current = reason;
+          setPauseReason(reason);
+          pendingTurnPause.current = null;
+          return;
+        }
+      }
     }
 
     const item = queue.current.shift()!;
@@ -196,6 +277,33 @@ export function useGameStream(gameId: string, options?: GameStreamOptions): Game
       if (event.type === 'battle_region_start') hadBattle.current = true;
       if (event.type === 'round_start') hadBattle.current = false;
 
+      // Track whether meaningful events occurred in this phase (so empty
+      // phases don't trigger redundant phase-boundary pauses).
+      if (
+        event.type !== 'action_applied' &&
+        event.type !== 'awaiting_action' &&
+        event.type !== 'round_start' &&
+        event.type !== 'phase_start'
+      ) {
+        hadActivitySincePause.current = true;
+      }
+
+      // Track opponent summoning turns so `pauseMode === 'turn'` pauses once
+      // their move (and any immediate card effects) finishes.
+      if (event.type === 'phase_start') {
+        pendingTurnPause.current = null;
+      } else if (
+        (event.type === 'summon_figure' || event.type === 'play_card' || event.type === 'summoning_pass') &&
+        !myPowersRef.current.includes(event.power)
+      ) {
+        pendingTurnPause.current = event.power;
+      } else if (
+        (event.type === 'summon_figure' || event.type === 'play_card' || event.type === 'summoning_pass') &&
+        myPowersRef.current.includes(event.power)
+      ) {
+        pendingTurnPause.current = null;
+      }
+
       if (nextState) {
         try {
           nextState = applyEvent(nextState, event);
@@ -238,6 +346,11 @@ export function useGameStream(gameId: string, options?: GameStreamOptions): Game
       sseBuffer.current = [];
       if (timerRef.current) clearTimeout(timerRef.current);
       processing.current = false;
+      pausedRef.current = false;
+      pauseReasonRef.current = null;
+      setPauseReason(null);
+      hadActivitySincePause.current = false;
+      pendingTurnPause.current = null;
 
       setState(ev.state);
       stateRef.current = ev.state;
@@ -267,11 +380,28 @@ export function useGameStream(gameId: string, options?: GameStreamOptions): Game
   }, [startProcessing]);
 
   const resume = useCallback(() => {
+    const wasAftermath = pauseReasonRef.current?.kind === 'aftermath';
     pausedRef.current = false;
-    hadBattle.current = false;
-    setPaused(false);
+    pauseReasonRef.current = null;
+    if (wasAftermath) hadBattle.current = false;
+    hadActivitySincePause.current = false;
+    pendingTurnPause.current = null;
+    setPauseReason(null);
     processNext();
   }, [processNext]);
+
+  // If the user relaxes Pause mode while currently paused on a phase or turn
+  // boundary, resume automatically so the game doesn't stay stuck.
+  useEffect(() => {
+    const mode = options?.pauseMode ?? 'off';
+    const cur = pauseReasonRef.current;
+    if (!cur) return;
+    if (mode === 'off' && (cur.kind === 'phase' || cur.kind === 'turn')) {
+      resume();
+    } else if (mode === 'phase' && cur.kind === 'turn') {
+      resume();
+    }
+  }, [options?.pauseMode, resume]);
 
   /** Called by GamePage after a successful action POST.
    *
@@ -340,5 +470,5 @@ export function useGameStream(gameId: string, options?: GameStreamOptions): Game
     return () => { listeners.current.delete(listener); };
   }, []);
 
-  return { state, events, lastEvent, chat, connected, syncAfterAction, paused, resume, subscribe, hurry };
+  return { state, events, lastEvent, chat, connected, syncAfterAction, paused: pauseReason !== null, pauseReason, resume, subscribe, hurry };
 }

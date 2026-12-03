@@ -305,6 +305,95 @@ describe('useGameStream.syncAfterAction', () => {
     expect(result.current.state!.powers.tenzen!.followers.find((f) => f.id === cultist.id)!.regionId).toBe('normagne');
   });
 
+  test('pauseMode="phase" pauses before each phase_start after activity and resumes cleanly', async () => {
+    const { result } = renderHook(() => useGameStream('g1', { pauseMode: 'phase' }));
+    act(() => deliver!({ type: 'history', state: fakeState(), events: [], chat: [] }));
+
+    const batch: GameEvent[] = [
+      evPhase('corruption'),
+      evCorruptionPlacement(),
+      evPhase('end'),
+      { type: 'dial_vp', power: 'xarm', vp: 4 },
+      { type: 'round_start', round: 2 },
+      { type: 'phase_start', phase: 'world', round: 2 },
+    ];
+    act(() => deliver!({ type: 'events', events: batch, seq: 10 }));
+    await act(async () => { await vi.advanceTimersByTimeAsync(10000); });
+
+    // Paused before End phase after corruption activity.
+    expect(result.current.paused).toBe(true);
+    expect(result.current.pauseReason).toEqual({ kind: 'phase', nextPhase: 'end', round: 1 });
+    expect(result.current.events.map((e) => e.type)).toEqual(['phase_start', 'corruption_placement']);
+
+    // Resume → processes End phase, then pauses before Round 2 world phase.
+    act(() => result.current.resume());
+    await act(async () => { await vi.advanceTimersByTimeAsync(10000); });
+    expect(result.current.paused).toBe(true);
+    expect(result.current.pauseReason).toEqual({ kind: 'phase', nextPhase: 'world', round: 2 });
+
+    // Resume → finishes queue.
+    act(() => result.current.resume());
+    await act(async () => { await vi.advanceTimersByTimeAsync(10000); });
+    expect(result.current.paused).toBe(false);
+    expect(result.current.pauseReason).toBeNull();
+  });
+
+  test('pauseMode="turn" pauses after opponent turns but hands directly to local player turn', async () => {
+    const base = createInitialState({
+      gameId: 'g1',
+      activePowers: ['xarm', 'gormen', 'tenzen', 'lasha'],
+      playerTypes: { xarm: 'ai', gormen: 'ai', tenzen: 'human', lasha: 'ai' },
+      seed: 1,
+    });
+    const xarmFig = base.powers.xarm!.followers[0]!;
+    const gormenFig = base.powers.gormen!.followers[0]!;
+    const initial: GameState = { ...base, phase: 'summoning' };
+
+    const { result, rerender } = renderHook(
+      ({ pauseMode }: { pauseMode: 'off' | 'phase' | 'turn' }) =>
+        useGameStream('g1', { myPowers: ['tenzen'], pauseMode }),
+      { initialProps: { pauseMode: 'turn' as 'off' | 'phase' | 'turn' } },
+    );
+    act(() => deliver!({ type: 'history', state: initial, events: [], chat: [] }));
+
+    const batch: GameEvent[] = [
+      { type: 'action_applied', actionCount: 1 },
+      { type: 'summon_figure', power: 'xarm', followerId: xarmFig.id, followerClass: xarmFig.class, fromRegion: null, toRegion: 'norrsund', cost: 1 },
+      { type: 'awaiting_action', power: 'gormen', actionKind: 'summoning_action', context: {}, description: 'gormen' },
+      { type: 'action_applied', actionCount: 2 },
+      { type: 'summon_figure', power: 'gormen', followerId: gormenFig.id, followerClass: gormenFig.class, fromRegion: null, toRegion: 'talvimaa', cost: 1 },
+      { type: 'awaiting_action', power: 'tenzen', actionKind: 'summoning_action', context: {}, description: 'tenzen' },
+    ];
+    act(() => deliver!({ type: 'events', events: batch, seq: 10 }));
+    await act(async () => { await vi.advanceTimersByTimeAsync(10000); });
+
+    // Paused after Xarm's turn, before Gormen acts.
+    expect(result.current.paused).toBe(true);
+    expect(result.current.pauseReason).toEqual({ kind: 'turn', power: 'xarm' });
+    expect(result.current.state!.powers.gormen!.followers.find((f) => f.id === gormenFig.id)!.regionId).toBeNull();
+
+    // Resume → Gormen acts, then hands straight to Tenzen (local player) without a redundant pause.
+    act(() => result.current.resume());
+    await act(async () => { await vi.advanceTimersByTimeAsync(10000); });
+    expect(result.current.paused).toBe(false);
+    expect(result.current.state!.powers.gormen!.followers.find((f) => f.id === gormenFig.id)!.regionId).toBe('talvimaa');
+    expect(result.current.state!.pendingAction?.waitingFor).toBe('tenzen');
+
+    // Switching pauseMode to 'off' while paused on a turn auto-resumes.
+    const batch2: GameEvent[] = [
+      { type: 'summoning_pass', power: 'lasha' },
+      { type: 'awaiting_action', power: 'xarm', actionKind: 'summoning_action', context: {}, description: 'xarm' },
+    ];
+    act(() => deliver!({ type: 'events', events: batch2, seq: 11 }));
+    await act(async () => { await vi.advanceTimersByTimeAsync(10000); });
+    expect(result.current.pauseReason).toEqual({ kind: 'turn', power: 'lasha' });
+
+    rerender({ pauseMode: 'off' });
+    await act(async () => { await vi.advanceTimersByTimeAsync(10000); });
+    expect(result.current.paused).toBe(false);
+    expect(result.current.state!.pendingAction?.waitingFor).toBe('xarm');
+  });
+
   test('cleanup runs when the hook unmounts', () => {
     const { unmount } = renderHook(() => useGameStream('g1'));
     expect(cleanupCalled).toBe(false);

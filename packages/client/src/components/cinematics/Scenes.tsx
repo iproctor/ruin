@@ -1,6 +1,7 @@
-import { useEffect, useRef } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import type { Phase, Power, RegionId, WinCondition, FollowerClass } from '@ruin/engine';
+import type { PauseReason } from '../../hooks/useGameStream.js';
 import { REGIONS, FOLLOWERS } from '@ruin/engine';
 import { POWER_COLORS, POWER_LABELS } from '../../lib/display.js';
 import { godArt, regionArt, anyCardArt } from '../../lib/art.js';
@@ -243,11 +244,13 @@ export interface AftermathRow {
 }
 
 export function Aftermath({ rows, onContinue }: { rows: AftermathRow[]; onContinue: () => void }) {
+  const [minimized, setMinimized] = useState(false);
+
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Enter' || e.key === ' ') {
         const t = e.target as HTMLElement | null;
-        if (t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA')) return;
+        if (t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.tagName === 'BUTTON' || t.isContentEditable)) return;
         e.preventDefault();
         onContinue();
       }
@@ -255,6 +258,17 @@ export function Aftermath({ rows, onContinue }: { rows: AftermathRow[]; onContin
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
   }, [onContinue]);
+
+  if (minimized) {
+    return (
+      <div className="cin-dock-pill">
+        <span className="cin-dock-icon">⚔</span>
+        <span className="cin-dock-text">Battle Aftermath</span>
+        <button type="button" className="cin-pill-btn" onClick={() => setMinimized(false)}>Show Recap</button>
+        <button type="button" className="cin-pill-btn is-primary" onClick={onContinue}>Continue to Corruption</button>
+      </div>
+    );
+  }
 
   return (
     <div className="cin-after">
@@ -291,8 +305,59 @@ export function Aftermath({ rows, onContinue }: { rows: AftermathRow[]; onContin
             );
           })}
         </div>
-        <button className="cin-btn" onClick={onContinue}>Continue to Corruption</button>
+        <div className="cin-after-actions">
+          <button type="button" className="cin-btn is-ghost" onClick={() => setMinimized(true)}>View Board</button>
+          <button type="button" className="cin-btn" onClick={onContinue}>Continue to Corruption</button>
+        </div>
       </div>
+    </div>
+  );
+}
+
+// ── Step pause bar (when Pause = Phase or Turn) ──────────────────────────────
+
+const PHASE_NEXT_NAMES: Partial<Record<Phase, string>> = {
+  world: 'World Phase',
+  draw: 'Draw Phase',
+  summoning: 'Summoning',
+  battle: 'Battle',
+  corruption: 'Corruption',
+  end: 'End Phase',
+};
+
+export function PauseBar({ reason, onContinue }: { reason: Extract<PauseReason, { kind: 'phase' | 'turn' }>; onContinue: () => void }) {
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Enter' || e.key === ' ') {
+        const t = e.target as HTMLElement | null;
+        if (t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.tagName === 'BUTTON' || t.isContentEditable)) return;
+        e.preventDefault();
+        onContinue();
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [onContinue]);
+
+  if (reason.kind === 'turn') {
+    const color = POWER_COLORS[reason.power];
+    return (
+      <div className="cin-dock-pill" style={{ ['--accent' as string]: color }}>
+        <span className="cin-dock-sigil" style={{ color }}><PowerSigil power={reason.power} size={18} /></span>
+        <span className="cin-dock-text">{POWER_LABELS[reason.power]} acted</span>
+        <button type="button" className="cin-pill-btn is-primary" onClick={onContinue}>Continue</button>
+      </div>
+    );
+  }
+
+  const label = reason.nextPhase === 'world'
+    ? `Round ${reason.round}`
+    : (PHASE_NEXT_NAMES[reason.nextPhase] ?? reason.nextPhase);
+
+  return (
+    <div className="cin-dock-pill">
+      <span className="cin-dock-text">Paused before {label}</span>
+      <button type="button" className="cin-pill-btn is-primary" onClick={onContinue}>Continue to {label}</button>
     </div>
   );
 }

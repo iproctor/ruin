@@ -1,6 +1,7 @@
 import { createContext, useCallback, useContext, useMemo, useState, type ReactNode } from 'react';
 
 export type AnimSpeed = 'slow' | 'normal' | 'fast';
+export type PauseMode = 'off' | 'phase' | 'turn';
 export type BoardView = '3d' | '2d';
 export type Graphics = 'high' | 'low';
 
@@ -8,6 +9,7 @@ export interface Settings {
   sound: boolean;
   volume: number;          // 0..1
   animSpeed: AnimSpeed;
+  pauseMode: PauseMode;    // 'off' (battle aftermath only) | 'phase' | 'turn'
   cinematics: boolean;     // full-screen battle / spell / ruination scenes
   boardView: BoardView;
   graphics: Graphics;      // tabletop quality (low: no shadows / mist / embers)
@@ -20,6 +22,7 @@ const DEFAULTS: Settings = {
   sound: true,
   volume: 0.7,
   animSpeed: 'normal',
+  pauseMode: 'off',
   cinematics: true,
   boardView: '3d',
   graphics: 'high',

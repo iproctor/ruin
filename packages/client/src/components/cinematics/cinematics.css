@@ -30,6 +30,77 @@
 .cin-btn:hover { filter: brightness(1.25); transform: translateY(-1px); }
 .cin-btn.is-ghost { background: rgba(10,8,6,0.6); border-color: #5a4028; }
 
+.cin-min-btn {
+  position: absolute;
+  top: 14px;
+  right: 16px;
+  z-index: 4;
+  pointer-events: auto;
+  font-family: 'Cinzel', serif;
+  font-weight: 700;
+  font-size: 0.68rem;
+  letter-spacing: 0.18em;
+  text-transform: uppercase;
+  color: #e6d8bd;
+  padding: 6px 12px;
+  border-radius: 2px;
+  border: 1px solid #6b4d2e;
+  background: rgba(14,10,7,0.86);
+  box-shadow: 0 4px 14px rgba(0,0,0,0.65);
+  transition: filter 0.15s, border-color 0.15s;
+}
+.cin-min-btn:hover { filter: brightness(1.25); border-color: #c68c5a; }
+
+.cin-dock-pill {
+  --accent: #c68c5a;
+  position: absolute;
+  left: 50%;
+  bottom: 18px;
+  transform: translateX(-50%);
+  z-index: 9;
+  pointer-events: auto;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 14px;
+  background: linear-gradient(180deg, rgba(28,20,14,0.96), rgba(12,8,6,0.96));
+  border: 1px solid color-mix(in srgb, var(--accent) 70%, #3a2a1e);
+  border-radius: 3px;
+  box-shadow: 0 0 0 1px #000, 0 10px 28px rgba(0,0,0,0.8), 0 0 22px color-mix(in srgb, var(--accent) 28%, transparent);
+  animation: fade-up 0.25s both;
+  white-space: nowrap;
+}
+.cin-dock-icon { color: #c68c5a; font-size: 0.95rem; line-height: 1; }
+.cin-dock-sigil { display: flex; filter: drop-shadow(0 0 6px currentColor); }
+.cin-dock-text {
+  font-family: 'Cinzel', serif;
+  font-weight: 700;
+  font-size: 0.78rem;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: #f4e6cc;
+}
+.cin-dock-sub { color: #c0ad90; font-weight: 600; }
+.cin-pill-btn {
+  font-family: 'Cinzel', serif;
+  font-weight: 700;
+  font-size: 0.7rem;
+  letter-spacing: 0.18em;
+  text-transform: uppercase;
+  color: #e6d8bd;
+  padding: 6px 12px;
+  border-radius: 2px;
+  border: 1px solid #5a4028;
+  background: rgba(16,11,8,0.85);
+  transition: filter 0.15s, border-color 0.15s;
+}
+.cin-pill-btn:hover { filter: brightness(1.25); border-color: #c68c5a; }
+.cin-pill-btn.is-primary {
+  color: #fff8ec;
+  border-color: color-mix(in srgb, var(--accent) 85%, #c68c5a);
+  background: linear-gradient(180deg, color-mix(in srgb, var(--accent) 55%, #3a2210), #22140a);
+}
+
 /* ── Battle scene ──────────────────────────────────────────────────────────── */
 
 .bs {
@@ -42,6 +113,7 @@
   gap: 18px;
   animation: bs-in 0.5s ease-out both;
 }
+.bs.is-minimized { display: none; }
 @keyframes bs-in {
   from { opacity: 0; transform: scale(1.06); filter: blur(6px); }
   to { opacity: 1; transform: scale(1); filter: blur(0); }
@@ -724,6 +796,7 @@
 .cin-after-losses { display: flex; gap: 3px; font-size: 1rem; }
 .cin-after-loss { text-shadow: 0 0 6px currentColor; }
 .cin-after-none { font: 600 0.65rem 'Cinzel', serif; letter-spacing: 0.15em; color: #6b5c4c; text-transform: uppercase; }
+.cin-after-actions { display: flex; gap: 10px; justify-content: center; }
 
 /* ── Game over ───────────────────────────────────────────────────────────── */
 

@@ -2,13 +2,13 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import type { GameEvent, GameState, Phase, Power, RegionId, WinCondition } from '@ruin/engine';
 import { followersInRegion, renderText, REGIONS, FOLLOWERS, UPGRADE_BY_ID, CARD_BY_ID } from '@ruin/engine';
-import type { EventListener } from '../../hooks/useGameStream.js';
+import type { EventListener, PauseReason } from '../../hooks/useGameStream.js';
 import { POWER_COLORS, POWER_LABELS } from '../../lib/display.js';
 import { useFx } from '../fx/FxProvider.js';
 import { useSound } from '../../contexts/SoundContext.js';
 import { useSettings, SPEED_FACTOR } from '../../contexts/SettingsContext.js';
 import BattleScene, { type BattleView } from './BattleScene.js';
-import { PhaseBanner, TurnBanner, Deliberating, WorldReveal, SpellReveal, RuinScene, Toasts, Aftermath, GameOverScreen, IntroScene, type Toast, type AftermathRow, type Deeds } from './Scenes.js';
+import { PhaseBanner, TurnBanner, Deliberating, WorldReveal, SpellReveal, RuinScene, Toasts, Aftermath, PauseBar, GameOverScreen, IntroScene, type Toast, type AftermathRow, type Deeds } from './Scenes.js';
 import './cinematics.css';
 
 interface CinematicLayerProps {
@@ -18,7 +18,9 @@ interface CinematicLayerProps {
   events?: GameEvent[];
   myPowers: Power[];
   paused: boolean;
+  pauseReason?: PauseReason | null;
   onResume: () => void;
+  onBattleMinimizedChange?: (minimized: boolean) => void;
 }
 
 interface SpellState { id: number; cardId: string; power: Power; regionId: RegionId; slotIndex: number }
@@ -69,7 +71,7 @@ function oneOf(power: Power, cls: 'cultist' | 'warrior' | 'incarnation'): string
  * reckoning. Renders over the board area; spell flights and the game-over
  * screen portal to <body>.
  */
-export default function CinematicLayer({ subscribe, state, events, myPowers, paused, onResume }: CinematicLayerProps) {
+export default function CinematicLayer({ subscribe, state, events, myPowers, paused, pauseReason, onResume, onBattleMinimizedChange }: CinematicLayerProps) {
   const fx = useFx();
   const sound = useSound();
   const navigate = useNavigate();
@@ -82,6 +84,7 @@ export default function CinematicLayer({ subscribe, state, events, myPowers, pau
   const [world, setWorld] = useState<{ id: number; cardId: string } | null>(null);
   const [spell, setSpell] = useState<SpellState | null>(null);
   const [battle, setBattle] = useState<BattleView | null>(null);
+  const [battleMinimized, setBattleMinimized] = useState(false);
   const [aftermath, setAftermath] = useState<AftermathRow[]>([]);
   const [ruin, setRuin] = useState<{ id: number; regionId: RegionId; ruiners: Power[]; vp: number } | null>(null);
   const [toasts, setToasts] = useState<Toast[]>([]);
@@ -402,18 +405,40 @@ export default function CinematicLayer({ subscribe, state, events, myPowers, pau
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [state.gameId]);
 
+  // Restore the battle overlay whenever a new battle starts (or battle ends).
+  const battleKey = battle?.key ?? null;
+  useEffect(() => {
+    setBattleMinimized(false);
+  }, [battleKey]);
+
+  useEffect(() => {
+    onBattleMinimizedChange?.(battleMinimized && !!battle && !paused);
+  }, [battleMinimized, battle, paused, onBattleMinimizedChange]);
+
   const awaitingMe = !!state.pendingAction && myPowers.includes(state.pendingAction.waitingFor);
   const deciding = state.pendingAction && !awaitingMe && !state.winners ? state.pendingAction.waitingFor : null;
   const standings = state.activePowers
     .map((p) => ({ power: p, vp: state.powers[p]!.victoryPoints, threat: state.powers[p]!.threatValue }))
     .sort((a, b) => b.vp - a.vp);
+  const isStepPause = paused && pauseReason && (pauseReason.kind === 'phase' || pauseReason.kind === 'turn');
+  const isAftermathPause = paused && !isStepPause;
 
   return (
     <div className="cin-layer">
-      {battle && !paused && <BattleScene view={battle} awaitingMe={awaitingMe} />}
-      {paused && aftermath.length > 0 && <Aftermath rows={aftermath} onContinue={onResume} />}
-      {paused && aftermath.length === 0 && (
-        <div className="cin-after"><button className="cin-btn" onClick={onResume}>Continue to Corruption</button></div>
+      {battle && !paused && (
+        <BattleScene
+          view={battle}
+          awaitingMe={awaitingMe}
+          minimized={battleMinimized}
+          onToggleMinimize={() => setBattleMinimized((m) => !m)}
+        />
+      )}
+      {isStepPause && <PauseBar reason={pauseReason} onContinue={onResume} />}
+      {isAftermathPause && aftermath.length > 0 && <Aftermath rows={aftermath} onContinue={onResume} />}
+      {isAftermathPause && aftermath.length === 0 && (
+        <div className="cin-dock-pill">
+          <button type="button" className="cin-pill-btn is-primary" onClick={onResume}>Continue to Corruption</button>
+        </div>
       )}
       {intro && <IntroScene powers={state.activePowers} myPowers={myPowers} />}
       {ruin && <RuinScene regionId={ruin.regionId} ruiners={ruin.ruiners} vp={ruin.vp} />}

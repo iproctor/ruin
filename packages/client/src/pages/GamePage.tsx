@@ -175,14 +175,20 @@ function GameInner({ gameId, myPowers, players, isMultiplayer }: GameInnerProps)
   const timingRef = useRef({ myPowers, cinematics: settings.cinematics, speed: SPEED_FACTOR[settings.animSpeed] });
   timingRef.current = { myPowers, cinematics: settings.cinematics, speed: SPEED_FACTOR[settings.animSpeed] };
   const durationFor = useCallback((ev: GameEvent) => eventDuration(ev, timingRef.current), []);
-  const { state: streamState, events, lastEvent, chat, connected, syncAfterAction, paused, resume, subscribe, hurry } = useGameStream(gameId, { eventDuration: durationFor, myPowers });
+  const { state: streamState, events, lastEvent, chat, connected, syncAfterAction, paused, pauseReason, resume, subscribe, hurry } = useGameStream(gameId, {
+    eventDuration: durationFor,
+    myPowers,
+    pauseMode: settings.pauseMode,
+  });
   // Read streamState directly so clearing staged pendingAction/pendingOnPlayChoice
   // and applying the committed events land in the same React render (no 1-frame
   // lag through GameContext's useEffect).
   const serverState = streamState ?? ctxState;
+  const [battleMinimized, setBattleMinimized] = useState(false);
 
-  // Space / Escape fast-forwards whatever the other gods are doing.
+  // Space / Escape fast-forwards whatever the other gods are doing (when not paused).
   useEffect(() => {
+    if (paused) return;
     const onKey = (e: KeyboardEvent) => {
       if (e.key !== ' ' && e.key !== 'Escape') return;
       const t = e.target as HTMLElement | null;
@@ -193,7 +199,7 @@ function GameInner({ gameId, myPowers, players, isMultiplayer }: GameInnerProps)
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [hurry]);
+  }, [hurry, paused]);
 
   const [pendingAction, setPendingAction]         = useState<Action | null>(null);
   const [pendingOnPlayChoice, setPendingOnPlayChoice] = useState<Action | null>(null);
@@ -712,7 +718,7 @@ function GameInner({ gameId, myPowers, players, isMultiplayer }: GameInnerProps)
               pendingAction={anim.animationPhase ? null : pendingAction}
               onRegionClick={needsOnPlayChoice && !pendingOnPlayChoice ? handleOnPlayRegionClick : undefined}
               myPower={isSummoningTurn && !pendingAction && !anim.animationPhase ? myPower : null}
-              animationRegion={!paused && (anim.animationPhase === 'battle' || anim.animationPhase === 'corruption') ? anim.activeRegion : null}
+              animationRegion={!paused && !battleMinimized && (anim.animationPhase === 'battle' || anim.animationPhase === 'corruption') ? anim.activeRegion : null}
               animationKilledIds={anim.animationPhase ? anim.killedIds : undefined}
               hideKilled={anim.hideKilled}
               battlePaneEvents={(anim.animationPhase === 'battle' || anim.animationPhase === 'corruption' || paused) ? anim.processedBattleEvents : undefined}
@@ -742,7 +748,9 @@ function GameInner({ gameId, myPowers, players, isMultiplayer }: GameInnerProps)
                 state={serverState ?? displayState}
                 myPowers={myPowers}
                 paused={paused}
+                pauseReason={pauseReason}
                 onResume={resume}
+                onBattleMinimizedChange={setBattleMinimized}
               />
             </SafeBoundary>
           </div>
@@ -824,7 +832,7 @@ function GameInner({ gameId, myPowers, players, isMultiplayer }: GameInnerProps)
             onSelectCard={setSelectedCardId}
             pendingAction={pendingOnPlayChoice ?? pendingAction}
             playable={isSummoningTurn && !pendingAction && !pendingOnPlayChoice ? { cards: playableCardIds, classes: summonableClasses } : undefined}
-            onHurry={hurry}
+            onHurry={paused ? undefined : hurry}
             onUndo={handleUndo}
             onEndTurn={isSummoningTurn && (!needsOnPlayChoice || !!pendingOnPlayChoice) && !needsApprenticeChoice ? handleEndTurn : undefined}
             submitError={submitError}
