@@ -47,6 +47,7 @@
   background: #0d0a08;
   display: flex;
   flex-direction: column;
+  justify-content: flex-end;
   box-shadow: inset 0 0 0 calc(var(--u) * 0.6) color-mix(in srgb, var(--accent) 70%, black);
 }
 
@@ -144,10 +145,8 @@
 
 /* Name banner */
 .gc-name {
-  position: absolute;
-  left: 0;
-  right: 0;
-  bottom: 0;
+  position: relative;
+  flex-shrink: 0;
   padding: calc(var(--u) * 3) calc(var(--u) * 4) calc(var(--u) * 3.5);
   text-align: center;
   font-family: 'Cinzel', serif;
@@ -169,18 +168,16 @@
 .gc-xs .gc-name span { border: none; padding: 0; }
 
 /* Rules text panel for md+ */
-.gc-md .gc-name, .gc-lg .gc-name, .gc-xl .gc-name {
-  bottom: 40%;
+.gc-md:not(.gc-compact) .gc-name,
+.gc-lg:not(.gc-compact) .gc-name,
+.gc-xl:not(.gc-compact) .gc-name {
   background: linear-gradient(180deg, transparent, rgba(8,5,3,0.9) 55%);
   font-size: calc(var(--u) * 7.6);
 }
-.gc.gc-compact .gc-name { bottom: 0; }
 .gc-text {
-  position: absolute;
-  left: 0;
-  right: 0;
-  bottom: 0;
-  height: 40%;
+  position: relative;
+  flex-shrink: 0;
+  min-height: 40%;
   padding: calc(var(--u) * 3) calc(var(--u) * 5.5) calc(var(--u) * 4);
   background:
     linear-gradient(180deg, rgba(8,5,3,0.94), rgba(20,14,10,0.97)),
@@ -190,10 +187,18 @@
   font-size: calc(var(--u) * 5.6);
   line-height: 1.28;
   color: #e6d8bd;
-  overflow: hidden;
   z-index: 2;
 }
 .gc-text p { margin: 0 0 calc(var(--u) * 1.5); }
+.gc-text p:last-child { margin-bottom: 0; }
+.gc-world .gc-text {
+  padding: calc(var(--u) * 2.4) calc(var(--u) * 4.5) calc(var(--u) * 3.2);
+  font-size: calc(var(--u) * 4.8);
+  line-height: 1.22;
+}
+.gc-world .gc-type {
+  margin-bottom: calc(var(--u) * 1.5);
+}
 .gc-type {
   font-family: 'Cinzel', serif;
   font-weight: 700;

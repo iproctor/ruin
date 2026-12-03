@@ -103,16 +103,79 @@ export function isPointlessAction(state: GameState, action: Action, legalActions
     }
   }
 
-  // Hidden Influence follow-up choice: when a Noble or Hero is present in the
-  // region, don't waste the 1-PP card moving a Peasant unless Raise the Militia
-  // or Peasant Harvest makes Peasants strategically relevant.
+  // Hidden Influence follow-up choice:
+  // 1) When a Noble or Hero is present, don't waste the 1-PP card moving a
+  //    Peasant unless Raise the Militia or Peasant Harvest makes Peasants relevant.
+  // 2) Don't self-sabotage by pulling the sole Noble out of a region where
+  //    Lasha already has >=2 corruption-laying figures (no War Cry) unless the
+  //    destination opens a fresh Lasha DAC region (>=2 Lasha corruption figures,
+  //    no Noble/Hero yet).
   if (action.kind === 'card_on_play_choice' && action.cardId === 'lasha_hidden_influence') {
-    const token = (action.choices as { token?: string })?.token;
+    const { token, toRegion } = (action.choices as { token?: string; toRegion?: RegionId }) ?? {};
+    const reg = state.regions[action.regionId];
     if (token === 'peasant' &&
         !isWorldCardActive(state, 'raise_the_militia') &&
         !isWorldCardActive(state, 'peasant_harvest')) {
-      const reg = state.regions[action.regionId];
       if (reg && reg.tokens.some(t => t === 'noble' || t === 'hero')) return true;
+    }
+    if (token === 'noble' && reg && toRegion) {
+      const nobleHeroCount = reg.tokens.filter(t => t === 'noble' || t === 'hero').length;
+      const changer = reg.chaosCards.some(c => c !== null && c.cardId === 'tenzen_changer_of_fate');
+      const warCry = !changer && reg.chaosCards.some(c => c !== null && c.cardId === 'xarm_war_cry');
+      if (nobleHeroCount === 1 && !warCry) {
+        const lashaRavers = state.powers['lasha']?.upgradesInPlay.includes('lasha_ravers_up') ?? false;
+        const countCorrFigs = (r: RegionId) =>
+          followersInRegion(state, r).filter(f =>
+            !f.tipped &&
+            (f.controlledBy ?? f.power) === 'lasha' &&
+            (f.class === 'cultist' || (lashaRavers && f.class === 'warrior' && f.power === 'lasha')),
+          ).length;
+        if (countCorrFigs(action.regionId) >= 2) {
+          const dest = state.regions[toRegion];
+          const destHasNobleOrHero = dest?.tokens.some(t => t === 'noble' || t === 'hero') ?? false;
+          if (destHasNobleOrHero || countCorrFigs(toRegion) < 2) return true;
+        }
+      }
+    }
+    return false;
+  }
+
+  // Teleport follow-up choice: prune strictly dominated destinations so the
+  // uniform-prior card_on_play_choice subtree doesn't waste visits on dead moves.
+  if (action.kind === 'card_on_play_choice' && action.cardId === 'tenzen_teleport') {
+    const { followerId, toRegion } = (action.choices as { followerId?: string; toRegion?: RegionId }) ?? {};
+    if (followerId && toRegion) {
+      const dest = state.regions[toRegion];
+      const fig = followersInRegion(state, action.regionId).find(f => f.id === followerId);
+      if (dest && fig) {
+        const controller = fig.controlledBy ?? fig.power;
+        const destFigs = followersInRegion(state, toRegion);
+        if (controller === 'tenzen') {
+          // Never teleport own figure into a dead ruined region (no enemies,
+          // no peasant, no The Exchange stone).
+          if (dest.ruinationCardIndex !== null) {
+            const hasEnemies = destFigs.some(f => (f.controlledBy ?? f.power) !== 'tenzen');
+            if (!hasEnemies && !dest.tokens.includes('peasant') &&
+                !(isWorldCardActive(state, 'the_exchange') && dest.tokens.includes('chaos_stone'))) {
+              return true;
+            }
+          }
+        } else {
+          // Never drop an enemy attacker into a region where ONLY Tenzen has
+          // unprotected figures (pure self-sabotage: feeds battle kills / DACs).
+          const isAttacker = fig.class === 'warrior' || fig.class === 'incarnation' ||
+            (controller === 'xarm' && fig.class === 'cultist' &&
+              (state.powers['xarm']?.upgradesInPlay.includes('xarm_heartseekers_up') ?? false));
+          if (isAttacker) {
+            const hasUnprotectedTenzen = destFigs.some(f => (f.controlledBy ?? f.power) === 'tenzen' && !f.protected);
+            const hasOtherNonAttacker = destFigs.some(f => {
+              const c = f.controlledBy ?? f.power;
+              return c !== 'tenzen' && c !== controller;
+            });
+            if (hasUnprotectedTenzen && !hasOtherNonAttacker) return true;
+          }
+        }
+      }
     }
     return false;
   }
@@ -173,6 +236,33 @@ export function isPointlessAction(state: GameState, action: Action, legalActions
     }
     return false;
   }
+  if (action.cardId === 'gormen_pestilent_aura') {
+    if (ownCorr === 0) {
+      if (canPlayCardInOtherRegion(state, power, action.cardId, action.toRegion, r =>
+        (state.regions[r]?.corruptionTokens[power] ?? 0) > 0,
+      )) return true;
+    }
+    return false;
+  }
+  if (action.cardId === 'lasha_hollow_pact') {
+    if (enemyFigs.length === 0) {
+      if (canPlayCardInOtherRegion(state, power, action.cardId, action.toRegion, r =>
+        followersInRegion(state, r).some(f => (f.controlledBy ?? f.power) !== power),
+      )) return true;
+    }
+    return false;
+  }
+  if (action.cardId === 'lasha_debauched_royalty') {
+    // 3 PP printed, 0 PP when region has >=3 total corruption tokens (without Changer of Fate).
+    // When a free (>=3 corruption) region is available, prune 3-PP regions so MCTS
+    // doesn't waste visits on paying 3 PP for +3 dom.
+    const costHere = getCardCost(state, power, action.cardId, action.toRegion);
+    if (costHere > 0) {
+      if (canPlayCardInOtherRegion(state, power, action.cardId, action.toRegion, r =>
+        getCardCost(state, power, action.cardId, r) === 0,
+      )) return true;
+    }
+  }
 
   // Truly 0-cost plays (honoring Stasis Web +2 tax) cycle the hand for free
   // and occupy a card slot (e.g. Changer of Fate, Hollow Pact, Pestilent Aura).
@@ -207,6 +297,39 @@ export function isPointlessAction(state: GameState, action: Action, legalActions
     // Need enemy cultists present
     case 'lasha_narcotic_musk':
       return enemyCultists.length === 0;
+
+    // Plane of Ecstasy (2 PP): cancels battle dice in this region. Pointless
+    // if fewer than 2 powers have figures here, Mittelreich Diplomacy already
+    // prevents battle here, or nobody present can roll any battle dice.
+    case 'lasha_ecstasy': {
+      if (isWorldCardActive(state, 'mittelreich_diplomacy') && region.tokens.includes('event')) return true;
+      const powersHere = new Set(allFigs.map(f => f.controlledBy ?? f.power));
+      if (powersHere.size < 2) return true;
+      const xarmHeartseekers = state.powers['xarm']?.upgradesInPlay.includes('xarm_heartseekers_up') ?? false;
+      const hasAttacker = allFigs.some(f => {
+        if (f.class === 'warrior' || f.class === 'incarnation') return true;
+        return (f.controlledBy ?? f.power) === 'xarm' && f.class === 'cultist' && xarmHeartseekers;
+      });
+      const hasWarFrenzy = region.chaosCards.some(c => c !== null && c.cardId === 'xarm_war_frenzy');
+      return !hasAttacker && !hasWarFrenzy;
+    }
+
+    // Rain of Bile (1 PP): +1 defense to Gormen figures in this region.
+    // Pointless without Gormen figures present, or if battle is suppressed, or
+    // if no opponent can roll any battle dice here.
+    case 'gormen_rain_of_bile': {
+      if (ownFigs.length === 0) return true;
+      if (isWorldCardActive(state, 'mittelreich_diplomacy') && region.tokens.includes('event')) return true;
+      const changer = region.chaosCards.some(c => c !== null && c.cardId === 'tenzen_changer_of_fate');
+      if (!changer && region.chaosCards.some(c => c !== null && c.cardId === 'lasha_ecstasy')) return true;
+      const xarmHeartseekers = state.powers['xarm']?.upgradesInPlay.includes('xarm_heartseekers_up') ?? false;
+      const hasEnemyAttacker = enemyFigs.some(f => {
+        if (f.class === 'warrior' || f.class === 'incarnation') return true;
+        return (f.controlledBy ?? f.power) === 'xarm' && f.class === 'cultist' && xarmHeartseekers;
+      });
+      const hasWarFrenzy = !changer && region.chaosCards.some(c => c !== null && c.cardId === 'xarm_war_frenzy');
+      return !hasEnemyAttacker && !hasWarFrenzy;
+    }
 
     // Decay: removes 1 corruption token (preferring enemies) — pointless if no
     // opponent has corruption in this region.

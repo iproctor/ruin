@@ -1,5 +1,5 @@
 import { useEffect, useState, useCallback, useRef } from 'react';
-import type { GameState, GameEvent } from '@ruin/engine';
+import type { GameState, GameEvent, Power } from '@ruin/engine';
 import { applyEvent } from '@ruin/engine';
 import { connectGameStream } from '../api/sse.js';
 import type { ChatMessage, StreamEvent } from '../api/sse.js';
@@ -60,6 +60,27 @@ export type EventListener = (event: GameEvent, stateAfter: GameState | null) => 
 export interface GameStreamOptions {
   /** Override per-event pacing (ms to wait after applying the event). */
   eventDuration?: (event: GameEvent) => number;
+  /** Local player powers whose staged summoning actions (e.g. play_card +
+   *  card_on_play_choice teleport) should coalesce their immediate follow-ups
+   *  into one state update so the board never reverts to pre-effect state. */
+  myPowers?: Power[];
+}
+
+/** True if `event` is an immediate follow-up of `power`'s own summoning play
+ *  or summon (e.g. Teleport, Call to War, Apprentice Chaos Stone carry). */
+function isOwnSummoningFollowUp(event: GameEvent, prev: GameEvent, power: Power): boolean {
+  switch (event.type) {
+    case 'card_effect':
+    case 'apprentice_choice':
+    case 'narcotic_release':
+      return true;
+    case 'awaiting_action':
+      return event.actionKind === 'card_on_play_choice' && event.power === power;
+    case 'action_applied':
+      return prev.type === 'awaiting_action' && prev.actionKind === 'card_on_play_choice' && prev.power === power;
+    default:
+      return false;
+  }
 }
 
 export interface GameStreamResult {
@@ -83,6 +104,8 @@ export interface GameStreamResult {
 export function useGameStream(gameId: string, options?: GameStreamOptions): GameStreamResult {
   const durationRef = useRef(options?.eventDuration);
   durationRef.current = options?.eventDuration;
+  const myPowersRef = useRef<Power[]>(options?.myPowers ?? []);
+  myPowersRef.current = options?.myPowers ?? [];
   const listeners = useRef(new Set<EventListener>());
   const hurryRef = useRef(false);
   const [state, setState]         = useState<GameState | null>(null);
@@ -129,34 +152,75 @@ export function useGameStream(gameId: string, options?: GameStreamOptions): Game
       return;
     }
 
-    const event = item.event;
+    // Coalesce one logical step of events before updating React state:
+    //  1) Leading `action_applied` bookkeeping coalesces with the action event
+    //     immediately after it so `pendingAction` does not clear a frame before
+    //     the action's effect applies.
+    //  2) The local player's own `play_card` / `summon_figure` coalesces with
+    //     its immediate on-play follow-ups (Teleport, Call to War, Apprentice
+    //     carry, etc.) so the board never flickers back to pre-effect state
+    //     while pacing between `play_card` and `card_effect`.
+    const stepEvents: GameEvent[] = [item.event];
 
-    // Track whether battles happened this round
-    if (event.type === 'battle_region_start') hadBattle.current = true;
-    if (event.type === 'round_start') hadBattle.current = false;
+    while (
+      stepEvents[stepEvents.length - 1]!.type === 'action_applied' &&
+      queue.current.length > 0 &&
+      queue.current[0]!.kind === 'event' &&
+      !(queue.current[0]!.event.type === 'phase_start' && queue.current[0]!.event.phase === 'corruption' && !pausedRef.current && hadBattle.current)
+    ) {
+      stepEvents.push((queue.current.shift() as { kind: 'event'; event: GameEvent }).event);
+    }
 
-    const s = stateRef.current;
-
-    if (s) {
-      try {
-        const next = applyEvent(s, event);
-        setState(next);
-        stateRef.current = next;
-      } catch (err) {
-        console.error('[event] applyEvent failed, skipping:', event.type, err);
+    const lead = stepEvents[stepEvents.length - 1]!;
+    const ownPower =
+      (lead.type === 'play_card' || lead.type === 'summon_figure') &&
+      myPowersRef.current.includes(lead.power)
+        ? lead.power
+        : null;
+    if (ownPower) {
+      while (
+        queue.current.length > 0 &&
+        queue.current[0]!.kind === 'event' &&
+        isOwnSummoningFollowUp(queue.current[0]!.event, stepEvents[stepEvents.length - 1]!, ownPower)
+      ) {
+        stepEvents.push((queue.current.shift() as { kind: 'event'; event: GameEvent }).event);
       }
     }
 
-    setEvents(prev => [...prev, event]);
-    setLastEvent(event);
-    for (const l of listeners.current) {
-      try { l(event, stateRef.current); } catch (err) { console.error('[event] listener failed', err); }
+    let nextState = stateRef.current;
+    let stateUpdated = false;
+    let maxDelay = 0;
+
+    for (const event of stepEvents) {
+      // Track whether battles happened this round
+      if (event.type === 'battle_region_start') hadBattle.current = true;
+      if (event.type === 'round_start') hadBattle.current = false;
+
+      if (nextState) {
+        try {
+          nextState = applyEvent(nextState, event);
+          stateRef.current = nextState;
+          stateUpdated = true;
+        } catch (err) {
+          console.error('[event] applyEvent failed, skipping:', event.type, err);
+        }
+      }
+
+      for (const l of listeners.current) {
+        try { l(event, stateRef.current); } catch (err) { console.error('[event] listener failed', err); }
+      }
+
+      const base = durationRef.current ? durationRef.current(event) : getEventDuration(event);
+      const delay = hurryRef.current ? Math.round(base * 0.15) : base;
+      if (delay > maxDelay) maxDelay = delay;
     }
 
-    const base = durationRef.current ? durationRef.current(event) : getEventDuration(event);
-    const delay = hurryRef.current ? Math.round(base * 0.15) : base;
-    if (delay > 0) {
-      timerRef.current = setTimeout(processNext, delay);
+    if (stateUpdated && nextState) setState(nextState);
+    setEvents(prev => [...prev, ...stepEvents]);
+    setLastEvent(stepEvents[stepEvents.length - 1]!);
+
+    if (maxDelay > 0) {
+      timerRef.current = setTimeout(processNext, maxDelay);
     } else {
       Promise.resolve().then(processNext);
     }

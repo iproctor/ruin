@@ -1804,12 +1804,135 @@ function effectiveRoundEndBlend(state: GameState, baseBlend: number): number {
   return baseBlend * Math.min(totalFactor, maxFactor);
 }
 
+const FAST_FORWARD_UPGRADE_PRIORITY: Record<Power, readonly string[]> = {
+  xarm: ['xarm_power_of_war', 'xarm_heartseekers_up', 'xarm_flood_of_ferocity', 'xarm_heartgrinder_up', 'xarm_heartrippers_up'],
+  gormen: ['gormen_provender_of_rot', 'gormen_power_of_decay', 'gormen_plaguecarriers_up', 'gormen_plaguefather_up', 'gormen_plaguebringers_up'],
+  tenzen: ['tenzen_power_of_fate', 'tenzen_apprentices_up', 'tenzen_fatespinner_up', 'tenzen_fractals_up', 'tenzen_flood_of_magic'],
+  lasha: ['lasha_addicts_up', 'lasha_power_of_pain', 'lasha_power_of_pleasure', 'lasha_rapture_up', 'lasha_ravers_up'],
+};
+
+/**
+ * Fast, zero-NN ordering for non-summoning subactions inside `fastForwardRound`.
+ * Avoids systematic bias from `getLegalActions()[0]` (e.g. placing Tenzen's
+ * tick-1 Chaos Stone in empty `norrsund` or picking `tenzen_flood_of_magic`
+ * instead of `tenzen_power_of_fate` / `tenzen_apprentices_up`).
+ */
+function orderFastForwardSubactions(state: GameState, who: Power, candidates: Action[]): Action[] {
+  if (candidates.length <= 1) return candidates;
+  const kind = candidates[0]!.kind;
+
+  if (kind === 'upgrade_choice') {
+    const prio = FAST_FORWARD_UPGRADE_PRIORITY[who];
+    return [...candidates].sort((a, b) => {
+      const ia = prio.indexOf((a as Extract<Action, { kind: 'upgrade_choice' }>).upgradeCardId);
+      const ib = prio.indexOf((b as Extract<Action, { kind: 'upgrade_choice' }>).upgradeCardId);
+      return (ia === -1 ? 99 : ia) - (ib === -1 ? 99 : ib);
+    });
+  }
+
+  if (kind === 'dial_place_token') {
+    // Place Chaos Stones (Tenzen) or Nobles (Lasha) where this power already has
+    // presence & corruption/stone progress instead of arbitrary REGION_ORDER[0].
+    const scoreRegion = (a: Action): number => {
+      const r = (a as Extract<Action, { kind: 'dial_place_token' }>).regionId;
+      const reg = state.regions[r];
+      if (!reg) return -1e9;
+      let ownFigs = 0;
+      for (const f of state.powers[who]?.followers ?? []) {
+        if (f.regionId === r && !f.tipped && (!f.controlledBy || f.controlledBy === who)) ownFigs++;
+      }
+      const ownCorr = reg.corruptionTokens[who] ?? 0;
+      const totCorr = Object.values(reg.corruptionTokens).reduce((s, v) => s + v, 0);
+      if (who === 'tenzen') {
+        const stones = reg.tokens.filter(t => t === 'chaos_stone').length;
+        // Prefer regions where Tenzen already has cultists + stones/corruption
+        // (feeds both immediate DAC and fast ruination chaining).
+        return ownFigs * 10 + stones * 6 + ownCorr * 3 + totCorr;
+      }
+      const nobles = reg.tokens.filter(t => t === 'noble' || t === 'hero').length;
+      const xarmHasHeartseekers = state.powers['xarm']?.upgradesInPlay.includes('xarm_heartseekers_up') ?? false;
+      const hasXarmAttacker = (state.powers['xarm']?.followers ?? []).some(f =>
+        f.regionId === r && !f.tipped && (!f.controlledBy || f.controlledBy === 'xarm') &&
+        (f.class === 'warrior' || f.class === 'incarnation' || (f.class === 'cultist' && xarmHasHeartseekers)),
+      );
+      // For Lasha, prioritize opening a NEW, Xarm-free Noble/Hero region (enables
+      // safe double-ticking) over stacking a redundant Noble or feeding Xarm.
+      return (nobles === 0 ? 15 : 0) + ownFigs * 6 + ownCorr * 2 - (hasXarmAttacker ? 8 : 0);
+    };
+    return [...candidates].sort((a, b) => scoreRegion(b) - scoreRegion(a));
+  }
+
+  if (kind === 'rapture_choice') {
+    // Steal the highest-attack enemy figure (especially Xarm warriors) to swing
+    // battle dice both away from Xarm and onto Lasha's side; break ties toward
+    // enemy cultists that help Lasha hit 2+ corruption figures in the region.
+    const xarmHasHeartseekers = state.powers['xarm']?.upgradesInPlay.includes('xarm_heartseekers_up') ?? false;
+    const scoreTarget = (a: Action): number => {
+      const act = a as Extract<Action, { kind: 'rapture_choice' }>;
+      for (const p of state.activePowers) {
+        const f = state.powers[p]?.followers.find(x => x.id === act.targetFollowerId);
+        if (!f) continue;
+        let atk = 0;
+        if (f.class === 'warrior') atk = p === 'xarm' ? 2 : 1;
+        else if (f.class === 'cultist' && p === 'xarm' && xarmHasHeartseekers) atk = 1;
+        const xarmBonus = p === 'xarm' ? 5 : 0;
+        return atk * 10 + xarmBonus + (f.class === 'cultist' ? 2 : 0);
+      }
+      return 0;
+    };
+    return [...candidates].sort((a, b) => scoreTarget(b) - scoreTarget(a));
+  }
+
+  if (kind === 'dial_remove_world_token') {
+    // Lasha's tick-6 reward removes 2 world tokens: strip Tenzen's Chaos Stones
+    // first, never delete Lasha's own Nobles.
+    const scoreRemove = (a: Action): number => {
+      const act = a as Extract<Action, { kind: 'dial_remove_world_token' }>;
+      const reg = state.regions[act.regionId];
+      if (!reg) return -1e9;
+      if (act.tokenType === 'chaos_stone') {
+        const tenzenHere = (state.powers['tenzen']?.followers ?? []).filter(f => f.regionId === act.regionId && !f.tipped).length;
+        return 30 + tenzenHere * 5 + (reg.corruptionTokens['tenzen'] ?? 0) * 2;
+      }
+      if (act.tokenType === 'noble') return -50;
+      if (act.tokenType === 'hero') {
+        const nobleHeroCount = reg.tokens.filter(t => t === 'noble' || t === 'hero').length;
+        const lashaHere = (state.powers['lasha']?.followers ?? []).some(f => f.regionId === act.regionId && !f.tipped);
+        // Removing a Hero when another Noble/Hero keeps Lasha's DAC protects Addicts;
+        // removing a sole Hero in Lasha's region kills her DAC.
+        return lashaHere && nobleHeroCount >= 2 ? 20 : -25;
+      }
+      return 5; // ratmen / event / peasant
+    };
+    return [...candidates].sort((a, b) => scoreRemove(b) - scoreRemove(a));
+  }
+
+  if (kind === 'tenzen_discard') {
+    // Prefer discarding Shimmer or a duplicate card over keeping a clogged hand.
+    const hand = state.powers['tenzen']?.hand ?? [];
+    const counts = new Map<string, number>();
+    for (const c of hand) counts.set(c, (counts.get(c) ?? 0) + 1);
+    const scoreDiscard = (a: Action): number => {
+      const cid = (a as Extract<Action, { kind: 'tenzen_discard' }>).cardId;
+      if (cid === null) return 0;
+      if (cid === 'tenzen_shimmer') return 30;
+      if ((counts.get(cid) ?? 0) >= 2) return 20;
+      if (cid === 'tenzen_the_meddling_of_rats') return 5;
+      return -5;
+    };
+    return [...candidates].sort((a, b) => scoreDiscard(b) - scoreDiscard(a));
+  }
+
+  return candidates;
+}
+
 /**
  * Pass-out fast-forward for round-end leaf evaluation (MctsOptions.roundEndBlend).
  * Everyone passes the rest of the summoning phase; other decisions (hit
- * assignment, hero removal, dial rewards, world choices) take the first legal
- * option. Stops at the next round's first summoning decision, or at game end.
- * Returns null if the engine rejects an action or the cap is hit.
+ * assignment, hero removal, dial rewards, world choices) take a fast
+ * heuristic-ordered legal option. Stops at the next round's first summoning
+ * decision, or at game end. Returns null if the engine rejects an action or
+ * the cap is hit.
  */
 function fastForwardRound(state: GameState, policyActions: number = 0): GameState | null {
   const startRound = state.round;
@@ -1833,7 +1956,7 @@ function fastForwardRound(state: GameState, policyActions: number = 0): GameStat
       // take the first one the engine accepts.
       candidates = [...enumerateBattleHitStrategies(current, who), ...enumerateKillActions(current, who)];
     } else {
-      candidates = getLegalActions(current, who);
+      candidates = orderFastForwardSubactions(current, who, getLegalActions(current, who));
     }
     let next: GameState | null = null;
     for (const action of candidates) {

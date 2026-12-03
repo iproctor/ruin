@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { useDraggable } from '@dnd-kit/core';
 import type { GameState, Power, Action, FollowerClass } from '@ruin/engine';
 import { CARD_BY_ID, CHAOS_CARDS, REGIONS, FOLLOWERS } from '@ruin/engine';
@@ -31,8 +31,9 @@ interface TableauProps {
 
 // ── Draggable hand card ───────────────────────────────────────────────────────
 
-function HandCard({ cardId, power, isSelected, isPending, handIndex, handSize, onClick, onHover, isSummoningTurn, unplayable }: {
+function HandCard({ cardKey, cardId, power, isSelected, isPending, handIndex, handSize, onClick, onHover, onLeave, isSummoningTurn, unplayable }: {
   unplayable?: boolean;
+  cardKey: string;
   cardId: string;
   handIndex: number;
   handSize: number;
@@ -40,7 +41,8 @@ function HandCard({ cardId, power, isSelected, isPending, handIndex, handSize, o
   isSelected: boolean;
   isPending: boolean;
   onClick?: () => void;
-  onHover: (cardId: string | null, x: number, y: number) => void;
+  onHover: (cardKey: string, cardId: string, x: number, y: number) => void;
+  onLeave: (cardKey: string) => void;
   isSummoningTurn: boolean;
 }) {
   const sound = useSound();
@@ -50,6 +52,11 @@ function HandCard({ cardId, power, isSelected, isPending, handIndex, handSize, o
     data: dragData,
     disabled: !isSummoningTurn,
   });
+
+  useEffect(() => {
+    if (isDragging) onLeave(cardKey);
+  }, [isDragging, cardKey, onLeave]);
+
   // Fan: cards rotate around a point below the hand.
   const mid = (handSize - 1) / 2;
   const off = handIndex - mid;
@@ -79,14 +86,16 @@ function HandCard({ cardId, power, isSelected, isPending, handIndex, handSize, o
         zIndex: 10 + handIndex,
       }}
       onClick={onClick}
-      onMouseEnter={(e) => { onHover(cardId, e.clientX, e.clientY); sound.hover(); }}
-      onMouseMove={(e) => onHover(cardId, e.clientX, e.clientY)}
-      onMouseLeave={() => onHover(null, 0, 0)}
+      onMouseEnter={(e) => { if (!isDragging) { onHover(cardKey, cardId, e.clientX, e.clientY); sound.hover(); } }}
+      onMouseMove={(e) => { if (!isDragging) onHover(cardKey, cardId, e.clientX, e.clientY); }}
+      onMouseLeave={() => onLeave(cardKey)}
     >
-      <div className="hand-card-deal" style={{ animationDelay: `${handIndex * 70}ms` }}>
-        <GameCard cardId={cardId} size="sm" />
+      <div className="hand-card-lift">
+        <div className="hand-card-deal" style={{ animationDelay: `${handIndex * 70}ms` }}>
+          <GameCard cardId={cardId} size="sm" />
+        </div>
+        {isPending && <div className="hand-card-staged">Staged</div>}
       </div>
-      {isPending && <div className="hand-card-staged">Staged</div>}
     </div>
   );
 }
@@ -163,7 +172,13 @@ function pendingLabel(action: Action): string {
 // ── Tableau ───────────────────────────────────────────────────────────────────
 
 export default function Tableau({ state, displayState, myPower, selectedCardId, onSelectCard, pendingAction, onUndo, onEndTurn, submitError, playable, onHurry }: TableauProps) {
-  const [tooltip, setTooltip] = useState<{ cardId: string; x: number; y: number } | null>(null);
+  const [tooltip, setTooltip] = useState<{ key: string; cardId: string; x: number; y: number } | null>(null);
+  const handleCardHover = useCallback((key: string, cardId: string, x: number, y: number) => {
+    setTooltip({ key, cardId, x, y });
+  }, []);
+  const handleCardLeave = useCallback((key: string) => {
+    setTooltip((prev) => (prev?.key === key ? null : prev));
+  }, []);
   const sound = useSound();
 
   const ps = state.powers[myPower]!;
@@ -279,6 +294,7 @@ export default function Tableau({ state, displayState, myPower, selectedCardId, 
           {hand.map((cardId, i) => (
             <HandCard
               key={handKeys[i]}
+              cardKey={handKeys[i]!}
               cardId={cardId}
               handIndex={i}
               handSize={hand.length}
@@ -286,7 +302,8 @@ export default function Tableau({ state, displayState, myPower, selectedCardId, 
               isSelected={selectedCardId === cardId}
               isPending={cardId === pendingCardId}
               onClick={isSummoningTurn ? undefined : () => onSelectCard(selectedCardId === cardId ? null : cardId)}
-              onHover={(id, x, y) => setTooltip(id ? { cardId: id, x, y } : null)}
+              onHover={handleCardHover}
+              onLeave={handleCardLeave}
               isSummoningTurn={isSummoningTurn}
               unplayable={!!playable && !playable.cards.has(cardId)}
             />
@@ -329,7 +346,7 @@ export default function Tableau({ state, displayState, myPower, selectedCardId, 
         )}
       </div>
 
-      {tooltip && <CardTooltip cardId={tooltip.cardId} x={tooltip.x} y={tooltip.y} />}
+      {tooltip && handKeys.includes(tooltip.key) && <CardTooltip cardId={tooltip.cardId} x={tooltip.x} y={tooltip.y} />}
     </div>
   );
 }

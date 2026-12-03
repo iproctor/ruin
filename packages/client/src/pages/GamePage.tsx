@@ -170,12 +170,16 @@ function findFollower(state: GameState, followerId: string) {
 }
 
 function GameInner({ gameId, myPowers, players, isMultiplayer }: GameInnerProps) {
-  const { state: serverState, setState } = useGame();
+  const { state: ctxState, setState } = useGame();
   const { settings } = useSettings();
   const timingRef = useRef({ myPowers, cinematics: settings.cinematics, speed: SPEED_FACTOR[settings.animSpeed] });
   timingRef.current = { myPowers, cinematics: settings.cinematics, speed: SPEED_FACTOR[settings.animSpeed] };
   const durationFor = useCallback((ev: GameEvent) => eventDuration(ev, timingRef.current), []);
-  const { state: streamState, events, lastEvent, chat, connected, syncAfterAction, paused, resume, subscribe, hurry } = useGameStream(gameId, { eventDuration: durationFor });
+  const { state: streamState, events, lastEvent, chat, connected, syncAfterAction, paused, resume, subscribe, hurry } = useGameStream(gameId, { eventDuration: durationFor, myPowers });
+  // Read streamState directly so clearing staged pendingAction/pendingOnPlayChoice
+  // and applying the committed events land in the same React render (no 1-frame
+  // lag through GameContext's useEffect).
+  const serverState = streamState ?? ctxState;
 
   // Space / Escape fast-forwards whatever the other gods are doing.
   useEffect(() => {
@@ -543,32 +547,30 @@ function GameInner({ gameId, myPowers, players, isMultiplayer }: GameInnerProps)
 
   async function handleEndTurn() {
     const acting = myPower;
-    if (!acting) return;
+    if (!acting || submitting) return;
     setSubmitError('');
     setSubmitting(true);
     // Track whether the player staged an action before clicking End Turn.
     // If they did, "End Turn" means "submit my action" — not "pass summoning".
     // The AI will run, and it may come back to the human player's next summoning
     // tick. We must NOT auto-pass that new tick.
-    const hadStagedAction = !!pendingAction || !!pendingOnPlayChoice;
+    const actions: Action[] = [];
+    if (pendingAction) actions.push(pendingAction);
+    if (pendingOnPlayChoice) actions.push(pendingOnPlayChoice);
+    if (actions.length === 0) {
+      actions.push({ kind: 'summoning_pass', power: acting });
+    }
     try {
-      let lastResult: { state: GameState; seq: number; events: GameEvent[] } | null = null;
-      if (pendingAction) {
-        lastResult = await submitAction(gameId, pendingAction);
-        setPendingAction(null);
-        setSelectedCardId(null);
-      }
-      if (pendingOnPlayChoice) {
-        lastResult = await submitAction(gameId, pendingOnPlayChoice);
-        setPendingOnPlayChoice(null);
-      }
-      // Pure pass: End Turn clicked without staging any action
-      if (!hadStagedAction) {
-        lastResult = await submitAction(gameId, { kind: 'summoning_pass', power: acting });
-      }
-      if (lastResult) {
-        syncAfterAction(lastResult.state, lastResult.seq, lastResult.events);
-      }
+      // Submit card play + on-play choice (e.g. Teleport, Call to War) as one
+      // atomic batch so the server commits and broadcasts both together without
+      // an intermediate pre-effect state.
+      const result = actions.length > 1
+        ? await submitActions(gameId, actions)
+        : await submitAction(gameId, actions[0]!);
+      setPendingAction(null);
+      setPendingOnPlayChoice(null);
+      setSelectedCardId(null);
+      syncAfterAction(result.state, result.seq, result.events);
     } catch (err) {
       setSubmitError(err instanceof Error ? err.message : 'Action failed');
     } finally {

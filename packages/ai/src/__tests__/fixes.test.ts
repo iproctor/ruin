@@ -284,4 +284,184 @@ describe('Step 1 MCTS forced-playout descent fix', () => {
     const killsAll3 = killActs.some(a => a.kind === 'battle_hit_assignment' && a.followerIds.length === 3 && (a.peasantsToTake ?? 0) === 0);
     expect(killsAll3).toBe(true);
   });
+
+  test('tenzen_teleport filter blocks teleporting own figure to dead ruin or Xarm warrior onto solo Tenzen cultists', () => {
+    const base = makeSummoningState('tenzen');
+    const xarmWarrior = base.powers.xarm.followers.find(f => f.class === 'warrior')!;
+    const tenzenCultist1 = base.powers.tenzen.followers.find(f => f.class === 'cultist')!;
+    const tenzenCultist2 = base.powers.tenzen.followers.filter(f => f.class === 'cultist')[1]!;
+    const s: GameState = {
+      ...base,
+      regions: {
+        ...base.regions,
+        norrsund: { ...base.regions.norrsund, ruinationCardIndex: 1, tokens: [] },
+        talvimaa: { ...base.regions.talvimaa, ruinationCardIndex: null, tokens: [] },
+        volensk: { ...base.regions.volensk, ruinationCardIndex: null, tokens: [] },
+      },
+      powers: {
+        ...base.powers,
+        xarm: {
+          ...base.powers.xarm,
+          followers: base.powers.xarm.followers.map(f => f.id === xarmWarrior.id ? { ...f, regionId: 'talvimaa' } : f),
+        },
+        tenzen: {
+          ...base.powers.tenzen,
+          followers: base.powers.tenzen.followers.map(f =>
+            f.id === tenzenCultist1.id ? { ...f, regionId: 'talvimaa' } :
+            f.id === tenzenCultist2.id ? { ...f, regionId: 'volensk' } : f,
+          ),
+        },
+      },
+    };
+    const ownToDeadRuin: Action = {
+      kind: 'card_on_play_choice', power: 'tenzen', cardId: 'tenzen_teleport', regionId: 'talvimaa',
+      choices: { followerId: tenzenCultist1.id, toRegion: 'norrsund' },
+    };
+    expect(isPointlessAction(s, ownToDeadRuin)).toBe(true);
+
+    const xarmOntoSoloTenzen: Action = {
+      kind: 'card_on_play_choice', power: 'tenzen', cardId: 'tenzen_teleport', regionId: 'talvimaa',
+      choices: { followerId: xarmWarrior.id, toRegion: 'volensk' },
+    };
+    expect(isPointlessAction(s, xarmOntoSoloTenzen)).toBe(true);
+
+    const xarmToDeadRuin: Action = {
+      kind: 'card_on_play_choice', power: 'tenzen', cardId: 'tenzen_teleport', regionId: 'talvimaa',
+      choices: { followerId: xarmWarrior.id, toRegion: 'norrsund' },
+    };
+    expect(isPointlessAction(s, xarmToDeadRuin)).toBe(false);
+  });
+
+  test('lasha_ecstasy filter blocks regions with no possible battle dice, allows contested regions with attackers', () => {
+    const base = makeSummoningState('lasha');
+    const lashaCultist = base.powers.lasha.followers.find(f => f.class === 'cultist')!;
+    const gormenCultist = base.powers.gormen.followers.find(f => f.class === 'cultist')!;
+    const xarmWarrior = base.powers.xarm.followers.find(f => f.class === 'warrior')!;
+    const sNoAttack: GameState = {
+      ...base,
+      powers: {
+        ...base.powers,
+        lasha: {
+          ...base.powers.lasha,
+          followers: base.powers.lasha.followers.map(f => f.id === lashaCultist.id ? { ...f, regionId: 'talvimaa' } : f),
+        },
+        gormen: {
+          ...base.powers.gormen,
+          followers: base.powers.gormen.followers.map(f => f.id === gormenCultist.id ? { ...f, regionId: 'talvimaa' } : f),
+        },
+      },
+    };
+    const ecstasy: Action = {
+      kind: 'summoning_play_card', power: 'lasha', cardId: 'lasha_ecstasy', toRegion: 'talvimaa', slotIndex: 0,
+    };
+    // Only 0-attack cultists present -> no battle dice possible -> pointless
+    expect(isPointlessAction(sNoAttack, ecstasy)).toBe(true);
+
+    const sWithAttacker: GameState = {
+      ...sNoAttack,
+      powers: {
+        ...sNoAttack.powers,
+        xarm: {
+          ...sNoAttack.powers.xarm,
+          followers: sNoAttack.powers.xarm.followers.map(f => f.id === xarmWarrior.id ? { ...f, regionId: 'talvimaa' } : f),
+        },
+      },
+    };
+    expect(isPointlessAction(sWithAttacker, ecstasy)).toBe(false);
+  });
+
+  test('lasha_hollow_pact, lasha_debauched_royalty, and lasha_hidden_influence filters prune dead/self-sabotaging plays', () => {
+    const base = makeSummoningState('lasha');
+    const [lc1, lc2, lc3, lc4] = base.powers.lasha.followers.filter(f => f.class === 'cultist');
+    const gormenCultist = base.powers.gormen.followers.find(f => f.class === 'cultist')!;
+    const s: GameState = {
+      ...base,
+      regions: {
+        ...base.regions,
+        norrsund: { ...base.regions.norrsund, tokens: ['noble'], corruptionTokens: { xarm: 0, gormen: 0, tenzen: 0, lasha: 0 } },
+        talvimaa: { ...base.regions.talvimaa, tokens: [], corruptionTokens: { xarm: 0, gormen: 3, tenzen: 0, lasha: 0 } },
+        volensk: { ...base.regions.volensk, tokens: [], corruptionTokens: { xarm: 0, gormen: 0, tenzen: 0, lasha: 0 } },
+      },
+      powers: {
+        ...base.powers,
+        gormen: {
+          ...base.powers.gormen,
+          followers: base.powers.gormen.followers.map(f => f.id === gormenCultist.id ? { ...f, regionId: 'talvimaa' } : f),
+        },
+        lasha: {
+          ...base.powers.lasha,
+          powerPoints: 6,
+          followers: base.powers.lasha.followers.map(f =>
+            f.id === lc1!.id || f.id === lc2!.id ? { ...f, regionId: 'norrsund' } :
+            f.id === lc3!.id || f.id === lc4!.id ? { ...f, regionId: 'talvimaa' } : f,
+          ),
+        },
+      },
+    };
+    // Hollow Pact in empty volensk is pruned when enemy-occupied talvimaa is open
+    const hpEmpty: Action = { kind: 'summoning_play_card', power: 'lasha', cardId: 'lasha_hollow_pact', toRegion: 'volensk', slotIndex: 0 };
+    const hpEnemy: Action = { kind: 'summoning_play_card', power: 'lasha', cardId: 'lasha_hollow_pact', toRegion: 'talvimaa', slotIndex: 0 };
+    expect(isPointlessAction(s, hpEmpty)).toBe(true);
+    expect(isPointlessAction(s, hpEnemy)).toBe(false);
+
+    // Debauched Royalty at 3 PP in volensk (<3 corr) is pruned when free talvimaa (>=3 corr) is open
+    const drPaid: Action = { kind: 'summoning_play_card', power: 'lasha', cardId: 'lasha_debauched_royalty', toRegion: 'volensk', slotIndex: 0 };
+    const drFree: Action = { kind: 'summoning_play_card', power: 'lasha', cardId: 'lasha_debauched_royalty', toRegion: 'talvimaa', slotIndex: 0 };
+    expect(isPointlessAction(s, drPaid)).toBe(true);
+    expect(isPointlessAction(s, drFree)).toBe(false);
+
+    // Hidden Influence pulling sole Noble out of Lasha's 2-cultist norrsund into empty volensk is blocked,
+    // but moving it into Noble-free 2-cultist talvimaa is allowed.
+    const hiSabotage: Action = {
+      kind: 'card_on_play_choice', power: 'lasha', cardId: 'lasha_hidden_influence', regionId: 'norrsund',
+      choices: { token: 'noble', fromRegion: 'norrsund', toRegion: 'volensk' },
+    };
+    const hiSwapDac: Action = {
+      kind: 'card_on_play_choice', power: 'lasha', cardId: 'lasha_hidden_influence', regionId: 'norrsund',
+      choices: { token: 'noble', fromRegion: 'norrsund', toRegion: 'talvimaa' },
+    };
+    expect(isPointlessAction(s, hiSabotage)).toBe(true);
+    expect(isPointlessAction(s, hiSwapDac)).toBe(false);
+  });
+
+  test('gormen_pestilent_aura and gormen_rain_of_bile filters prune empty/non-battle regions', () => {
+    const base = makeSummoningState('gormen');
+    const gCult = base.powers.gormen.followers.find(f => f.class === 'cultist')!;
+    const xWar = base.powers.xarm.followers.find(f => f.class === 'warrior')!;
+    const s: GameState = {
+      ...base,
+      regions: {
+        ...base.regions,
+        norrsund: { ...base.regions.norrsund, corruptionTokens: { xarm: 0, gormen: 0, tenzen: 0, lasha: 0 } },
+        talvimaa: { ...base.regions.talvimaa, corruptionTokens: { xarm: 0, gormen: 2, tenzen: 0, lasha: 0 } },
+      },
+      powers: {
+        ...base.powers,
+        gormen: {
+          ...base.powers.gormen,
+          followers: base.powers.gormen.followers.map(f => f.id === gCult.id ? { ...f, regionId: 'talvimaa' } : f),
+        },
+      },
+    };
+    const auraZero: Action = { kind: 'summoning_play_card', power: 'gormen', cardId: 'gormen_pestilent_aura', toRegion: 'norrsund', slotIndex: 0 };
+    const auraCorr: Action = { kind: 'summoning_play_card', power: 'gormen', cardId: 'gormen_pestilent_aura', toRegion: 'talvimaa', slotIndex: 0 };
+    expect(isPointlessAction(s, auraZero)).toBe(true);
+    expect(isPointlessAction(s, auraCorr)).toBe(false);
+
+    // Rain of Bile in talvimaa with no enemy attackers is pointless; adding Xarm warrior makes it valid
+    const rainNoAtk: Action = { kind: 'summoning_play_card', power: 'gormen', cardId: 'gormen_rain_of_bile', toRegion: 'talvimaa', slotIndex: 0 };
+    expect(isPointlessAction(s, rainNoAtk)).toBe(true);
+
+    const sWithXarm: GameState = {
+      ...s,
+      powers: {
+        ...s.powers,
+        xarm: {
+          ...s.powers.xarm,
+          followers: s.powers.xarm.followers.map(f => f.id === xWar.id ? { ...f, regionId: 'talvimaa' } : f),
+        },
+      },
+    };
+    expect(isPointlessAction(sWithXarm, rainNoAtk)).toBe(false);
+  });
 });

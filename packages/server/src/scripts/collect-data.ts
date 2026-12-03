@@ -150,6 +150,11 @@ const nonXarmFieldPenalty = parseFloat(process.env.NON_XARM_FIELD_PENALTY ?? '0.
 // better keeping its stronger relative xarm focus (field=0.125, wb=0.20).
 const tenzenLashaFieldPenalty = parseFloat(process.env.TENZEN_LASHA_FIELD_PENALTY ?? '0.25');
 const tenzenLashaWinnerBonus = parseFloat(process.env.TENZEN_LASHA_WINNER_BONUS ?? '0.35');
+// Small capped bonus for Tenzen's early dial milestones (ticks 1-4: Chaos Stone,
+// Upgrade 1, +3 VP, Upgrade 2). Tenzen is a VP-win faction, so max(vp/55, dial/8)
+// gives 0 gradient to early dial ticks whenever VP dominates — leaving Tenzen's
+// value head blind to unlocking Power of Fate + Apprentices stone-chaining.
+const tenzenDialBonus = parseFloat(process.env.TENZEN_DIAL_BONUS ?? '0.04');
 // Stretch deviation around 0.5 in relative progress mode so non-xarm targets
 // span [0, 1] with sd ~0.20 instead of compressing into [0.30, 0.65] (sd ~0.10),
 // giving both PUCT and the value-head BCE gradient proper dynamic range.
@@ -290,7 +295,16 @@ function computeProgressTarget(state: GameState): number[] {
     const ps = state.powers[power];
     const vpProgress = ps.victoryPoints / 55;
     const dialProgress = dialProgressForPower(state, power);
-    target[i] = Math.min(Math.max(vpProgress, dialProgress), 1.0);
+    const dialMilestoneBonus = power === 'tenzen' && tenzenDialBonus > 0
+      ? tenzenDialBonus * Math.min(ps.dialPosition, 4) / 4
+      : 0;
+    // Lasha wins ~87% of its victories by 7-tick dial; discounting sub-45 VP
+    // keeps non-winning ~33-38 VP from overriding dial progress on losses,
+    // while still crediting genuine 45+ VP finishes.
+    const effVpProgress = power === 'lasha' && ps.victoryPoints < 45
+      ? vpProgress * 0.75
+      : vpProgress;
+    target[i] = Math.min(Math.max(effVpProgress, dialProgress) + dialMilestoneBonus, 1.0);
   }
   return target;
 }

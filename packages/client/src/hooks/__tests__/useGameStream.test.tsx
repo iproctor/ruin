@@ -1,5 +1,6 @@
 import { describe, test, expect, beforeEach, afterEach, vi } from 'vitest';
 import { act, renderHook } from '@testing-library/react';
+import { createInitialState } from '@ruin/engine';
 import type { GameState, GameEvent } from '@ruin/engine';
 import type { StreamEvent } from '../../api/sse.js';
 
@@ -210,6 +211,98 @@ describe('useGameStream.syncAfterAction', () => {
       .filter((e) => e.type === 'battle_kill' && (e as { targetId: string }).targetId.startsWith('ai_kill_'));
     expect(aiKills.map((e) => (e as { targetId: string }).targetId))
       .toEqual(['ai_kill_1', 'ai_kill_2']);
+  });
+
+  test('REGRESSION: own Teleport commit coalesces play_card + card_effect without reverting figure position', () => {
+    const base = createInitialState({
+      gameId: 'g1',
+      activePowers: ['xarm', 'gormen', 'tenzen', 'lasha'],
+      playerTypes: { xarm: 'ai', gormen: 'ai', tenzen: 'human', lasha: 'ai' },
+      seed: 1,
+    });
+    const tenzen = base.powers.tenzen!;
+    const cultist = tenzen.followers.find((f) => f.class === 'cultist')!;
+    const initial: GameState = {
+      ...base,
+      phase: 'summoning',
+      pendingAction: { waitingFor: 'tenzen', actionKind: 'summoning_action', context: {} },
+      powers: {
+        ...base.powers,
+        tenzen: {
+          ...tenzen,
+          hand: ['tenzen_teleport'],
+          followers: tenzen.followers.map((f) =>
+            f.id === cultist.id ? { ...f, regionId: 'mittelreich' } : f,
+          ),
+        },
+      },
+    };
+
+    const { result } = renderHook(() => useGameStream('g1', { myPowers: ['tenzen'] }));
+    act(() => deliver!({ type: 'history', state: initial, events: [], chat: [] }));
+
+    const batch: GameEvent[] = [
+      { type: 'action_applied', actionCount: 1 },
+      { type: 'play_card', power: 'tenzen', cardId: 'tenzen_teleport', cardName: 'Teleport', toRegion: 'mittelreich', slotIndex: 0, cost: 1 },
+      { type: 'awaiting_action', power: 'tenzen', actionKind: 'card_on_play_choice', context: { cardId: 'tenzen_teleport', regionId: 'mittelreich' }, description: 'choose' },
+      { type: 'action_applied', actionCount: 2 },
+      { type: 'card_effect', subtype: 'teleport', power: 'tenzen', targetPower: 'tenzen', followerId: cultist.id, followerClass: 'cultist', fromRegion: 'mittelreich', toRegion: 'normagne' },
+      { type: 'awaiting_action', power: 'lasha', actionKind: 'summoning_action', context: {}, description: 'lasha turn' },
+    ];
+
+    // Before any timer fires, state must already reflect BOTH the played card
+    // and the teleported figure (never paused in the half-applied pre-teleport state).
+    act(() => result.current.syncAfterAction(initial, 3, batch));
+    const moved = result.current.state!.powers.tenzen!.followers.find((f) => f.id === cultist.id)!;
+    expect(moved.regionId).toBe('normagne');
+    expect(result.current.state!.regions.mittelreich!.chaosCards[0]?.cardId).toBe('tenzen_teleport');
+    // Next player's turn still waits for the pacing timer.
+    expect(result.current.state!.pendingAction).toBeNull();
+
+    act(() => { vi.advanceTimersByTime(2000); });
+    expect(result.current.state!.pendingAction?.waitingFor).toBe('lasha');
+  });
+
+  test('opponent Teleport still paces play_card before teleport effect', () => {
+    const base = createInitialState({
+      gameId: 'g1',
+      activePowers: ['xarm', 'gormen', 'tenzen', 'lasha'],
+      playerTypes: { xarm: 'human', gormen: 'ai', tenzen: 'ai', lasha: 'ai' },
+      seed: 1,
+    });
+    const tenzen = base.powers.tenzen!;
+    const cultist = tenzen.followers.find((f) => f.class === 'cultist')!;
+    const initial: GameState = {
+      ...base,
+      phase: 'summoning',
+      powers: {
+        ...base.powers,
+        tenzen: {
+          ...tenzen,
+          hand: ['tenzen_teleport'],
+          followers: tenzen.followers.map((f) =>
+            f.id === cultist.id ? { ...f, regionId: 'mittelreich' } : f,
+          ),
+        },
+      },
+    };
+
+    const { result } = renderHook(() => useGameStream('g1', { myPowers: ['xarm'] }));
+    act(() => deliver!({ type: 'history', state: initial, events: [], chat: [] }));
+
+    const batch: GameEvent[] = [
+      { type: 'action_applied', actionCount: 1 },
+      { type: 'play_card', power: 'tenzen', cardId: 'tenzen_teleport', cardName: 'Teleport', toRegion: 'mittelreich', slotIndex: 0, cost: 1 },
+      { type: 'card_effect', subtype: 'teleport', power: 'tenzen', targetPower: 'tenzen', followerId: cultist.id, followerClass: 'cultist', fromRegion: 'mittelreich', toRegion: 'normagne' },
+    ];
+
+    act(() => deliver!({ type: 'events', events: batch, seq: 3 }));
+    // Card is on the table, but figure has not teleported yet until play_card finishes pacing.
+    expect(result.current.state!.regions.mittelreich!.chaosCards[0]?.cardId).toBe('tenzen_teleport');
+    expect(result.current.state!.powers.tenzen!.followers.find((f) => f.id === cultist.id)!.regionId).toBe('mittelreich');
+
+    act(() => { vi.advanceTimersByTime(1000); });
+    expect(result.current.state!.powers.tenzen!.followers.find((f) => f.id === cultist.id)!.regionId).toBe('normagne');
   });
 
   test('cleanup runs when the hook unmounts', () => {

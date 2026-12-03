@@ -405,8 +405,11 @@ function getSummoningActions(state: GameState, power: Power): Action[] {
   const moveCache = new Map<RegionId, RegionId[]>();
 
   // Gather every (follower, toRegion, cost) candidate
-  type Candidate = { followerId: string; toRegion: RegionId; cost: number; key: string };
+  type Candidate = { followerId: string; toRegion: RegionId; cost: number; key: string; carry?: boolean };
   const candidates: Candidate[] = [];
+  const tenzenHasApprentices = power === 'tenzen' &&
+    p.upgradesInPlay.includes('tenzen_apprentices_up');
+  const theExchangeActive = isWorldCardActive(state, 'the_exchange');
 
   const freeRedeploySet = new Set(p.freeRedeployIds ?? []);
   const makeKey = (f: typeof p.followers[0], toRegion: RegionId) =>
@@ -437,11 +440,22 @@ function getSummoningActions(state: GameState, power: Power): Action[] {
         : legalPlacementRegions(state, power, follower.id);
       moveCache.set(currentRegion, legalRegionsForMove);
     }
+    const autoCarryFromRuined = tenzenHasApprentices &&
+      follower.class === 'cultist' &&
+      !theExchangeActive &&
+      isRuined(state.regions[currentRegion]!) &&
+      state.regions[currentRegion]!.tokens.includes('chaos_stone');
     for (const regionId of legalRegionsForMove) {
       if (regionId === follower.regionId) continue;
       const cost = getFollowerCost(state, power, follower.class, follower.id, regionId);
       if (p.powerPoints < cost) continue;
-      candidates.push({ followerId: follower.id, toRegion: regionId, cost, key: makeKey(follower, regionId) });
+      // Moving an upgraded Apprentice out of a ruined region with a Chaos Stone
+      // into a non-ruined region strictly dominates leaving the stone behind
+      // (unless The Exchange is active). Bundling carry: true avoids an extra
+      // MCTS pause ply and lets leaf eval / round-end lookahead see the stone
+      // arrive immediately.
+      const carry = autoCarryFromRuined && !isRuined(state.regions[regionId]!) ? true : undefined;
+      candidates.push({ followerId: follower.id, toRegion: regionId, cost, key: makeKey(follower, regionId), ...(carry ? { carry } : {}) });
     }
   }
 
@@ -482,6 +496,7 @@ function getSummoningActions(state: GameState, power: Power): Action[] {
       power,
       followerId: c.followerId,
       toRegion: c.toRegion,
+      ...(c.carry !== undefined ? { carry: c.carry } : {}),
     } satisfies SummonFigureAction);
   }
 
@@ -831,11 +846,15 @@ const TENZEN_KEEP_CARDS = new Set([
 
 function getTenzenDiscardActions(state: GameState): TenzenDiscardAction[] {
   const hand = state.powers['tenzen']!.hand;
+  const counts = new Map<string, number>();
+  for (const cardId of hand) counts.set(cardId, (counts.get(cardId) ?? 0) + 1);
   const actions: TenzenDiscardAction[] = [
     { kind: 'tenzen_discard', power: 'tenzen', cardId: null }, // keep hand
   ];
-  for (const cardId of new Set(hand)) {
-    if (TENZEN_KEEP_CARDS.has(cardId)) continue; // never discard these
+  for (const [cardId, count] of counts) {
+    // Keep the last copy of high-utility cards, but allow discarding duplicates
+    // (e.g. 2x Fate Shield or 2x Teleport) so draw-to-5 isn't clogged.
+    if (TENZEN_KEEP_CARDS.has(cardId) && count < 2) continue;
     actions.push({ kind: 'tenzen_discard', power: 'tenzen', cardId });
   }
   return actions;

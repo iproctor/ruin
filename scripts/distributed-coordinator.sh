@@ -172,7 +172,8 @@ PROGRESS_TARGET_MODE=${PROGRESS_TARGET_MODE:-relative}
 export PROGRESS_TARGET_MODE
 # Extra non-xarm target penalty for xarm's clock in relative progress mode.
 # g/t/l have been finishing near 50 VP while losing the dial/tie-break race.
-XARM_CLOCK_PENALTY=${XARM_CLOCK_PENALTY:-0.25}
+# Restored to balanced 0.25 now that Xarm is down from 41.8% -> 27.3% baseline.
+XARM_CLOCK_PENALTY=${XARM_CLOCK_PENALTY_OVERRIDE:-0.25}
 export XARM_CLOCK_PENALTY
 NON_XARM_FIELD_PENALTY=${NON_XARM_FIELD_PENALTY:-0.125}
 export NON_XARM_FIELD_PENALTY
@@ -228,16 +229,26 @@ H2H_WAIT_SECS=${H2H_WAIT_SECS:-1800}   # max time to wait per power for workers
 ALL_POWERS=(xarm gormen tenzen lasha)
 REF_DIR="$DATA_DIR/ref"
 
-# Auto-anneal xarm suppression λ from baseline xarm win rate.
-# Retired 2026-05-18: λ-shaping moved the field (xarm 61% → 47%, all three
-# non-xarm powers promoted in iters 1818-1825) but has plateaued. Schedule
-# kept as scaffolding for future use; currently returns 0 unconditionally.
+# Auto-anneal collection-only xarm suppression λ from baseline xarm win rate.
+# H2H stays 100% unshaped (λ=0); collection shaping teaches g/t/l defensive
+# anti-Xarm policy lines (retreating snacks, denying solo battle DACs) when
+# Xarm dominates >30%, and smoothly anneals back to 0 as Xarm approaches 30%.
 compute_xarm_lambda() {
   local bl="$DATA_DIR/ref_baseline.json"
-  if [ ! -f "$bl" ]; then return; fi
-  local new_l="0.0000"
+  if [ ! -f "$bl" ]; then
+    bl=$(ls -t "$DATA_DIR"/ref_baseline_iter_*.json 2>/dev/null | head -1)
+  fi
+  if [ -z "$bl" ] || [ ! -f "$bl" ]; then return; fi
+  local new_l
+  new_l=$(python3 -c '
+import json, sys
+d = json.load(open(sys.argv[1]))
+xw = float(d.get("win_rates", {}).get("xarm", 0.25))
+lam = max(0.0, min(0.35, (xw - 0.30) * 2.5))
+print(f"{lam:.4f}")
+' "$bl" 2>/dev/null || echo "0.0000")
   if [ -n "$new_l" ] && [ "$new_l" != "$XARM_SUPPRESSION_LAMBDA" ]; then
-    echo "[$(date +%H:%M:%S)] [coord] xarm λ: ${XARM_SUPPRESSION_LAMBDA} → ${new_l} (from baseline xarm win)" | tee -a "$LOG_FILE"
+    echo "[$(date +%H:%M:%S)] [coord] xarm λ: ${XARM_SUPPRESSION_LAMBDA} → ${new_l} (from $(basename "$bl"))" | tee -a "$LOG_FILE"
     XARM_SUPPRESSION_LAMBDA="$new_l"
     export XARM_SUPPRESSION_LAMBDA
   fi
@@ -992,8 +1003,16 @@ delta = cur - bl
 cur_vp = agg.get('vp_mean', {}).get(power, 0.0)
 bl_vp = base.get('vp_mean', {}).get(power, 0.0)
 delta_vp = cur_vp - bl_vp
+cur_dial = agg.get('dial_mean', {}).get(power, 0.0)
+bl_dial = base.get('dial_mean', {}).get(power, 0.0)
+delta_dial = cur_dial - bl_dial
 if power == 'xarm':
     promote = delta >= promote_thr_xarm
+elif power == 'lasha':
+    # Lasha wins ~87% of its victories by dial (vp ~31-34 is a side effect).
+    # Gate on win rate or dial_mean instead of vp_mean so we never promote
+    # checkpoints that trade dial speed for non-winning VP.
+    promote = (delta >= 0.03) or (delta_dial >= 0.15 and delta >= -0.01)
 else:
     promote = (delta >= promote_thr_win_other) or (delta_vp >= promote_thr_vp)
 if games < min_games:
@@ -1004,9 +1023,13 @@ elif promote:
     verdict = 'PROMOTE'
 elif power == 'xarm' and delta < -revert_thr:
     verdict = 'REVERT'
-elif power != 'xarm' and delta < -catastrophic_revert_thr and delta_vp < -revert_vp_thr:
+elif power == 'lasha' and (delta < -0.05 or (delta < -catastrophic_revert_thr and delta_dial < -0.15)):
     verdict = 'REVERT'
-elif power != 'xarm' and delta < -revert_thr and delta_vp < -revert_vp_thr:
+elif power == 'lasha' and delta < -revert_thr and delta_dial < -0.08:
+    verdict = 'SOFT_REVERT'
+elif power not in ('xarm', 'lasha') and delta < -catastrophic_revert_thr and delta_vp < -revert_vp_thr:
+    verdict = 'REVERT'
+elif power not in ('xarm', 'lasha') and delta < -revert_thr and delta_vp < -revert_vp_thr:
     verdict = 'SOFT_REVERT'
 else:
     verdict = 'HOLD'

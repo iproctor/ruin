@@ -394,4 +394,47 @@ describe('card_on_play_choice', () => {
     expect(actions.some(a => a.kind === 'tenzen_discard' && (a as any).cardId === 'tenzen_siphon_power')).toBe(false);
     expect(actions.some(a => a.kind === 'tenzen_discard' && (a as any).cardId === 'tenzen_shimmer')).toBe(true);
   });
+
+  test('tenzen_discard allows discarding duplicate copies of protected keep cards', () => {
+    let s = giveCards(makeState(), 'tenzen', ['tenzen_fate_shield', 'tenzen_fate_shield', 'tenzen_siphon_power']);
+    s = {
+      ...s,
+      phase: 'end',
+      pendingAction: { waitingFor: 'tenzen', actionKind: 'tenzen_discard', context: {} },
+    };
+    const actions = getLegalActions(s, 'tenzen');
+    expect(actions.some(a => a.kind === 'tenzen_discard' && (a as any).cardId === 'tenzen_fate_shield')).toBe(true);
+    expect(actions.some(a => a.kind === 'tenzen_discard' && (a as any).cardId === 'tenzen_siphon_power')).toBe(false);
+  });
+
+  test('upgraded Apprentice moving out of a ruined region with Chaos Stone auto-bundles carry: true', () => {
+    let s = makeState();
+    s = {
+      ...s,
+      phase: 'summoning',
+      pendingAction: { waitingFor: 'tenzen', actionKind: 'summoning_action', context: {} },
+      powers: {
+        ...s.powers,
+        tenzen: {
+          ...s.powers.tenzen,
+          powerPoints: 6,
+          upgradesInPlay: ['tenzen_apprentices_up'],
+          followers: s.powers.tenzen.followers.map((f, idx) =>
+            idx === 0 ? { ...f, regionId: 'norrsund' } : f,
+          ),
+        },
+      },
+      regions: {
+        ...s.regions,
+        norrsund: { ...s.regions.norrsund, ruinationCardIndex: 1, tokens: ['chaos_stone'] },
+        talvimaa: { ...s.regions.talvimaa, ruinationCardIndex: null, tokens: [] },
+      },
+    };
+    const actions = getLegalActions(s, 'tenzen');
+    const moveOut = actions.find(a =>
+      a.kind === 'summoning_summon_figure' && a.toRegion === 'talvimaa' && a.followerId === s.powers.tenzen.followers[0]!.id,
+    );
+    expect(moveOut).toBeDefined();
+    expect((moveOut as any).carry).toBe(true);
+  });
 });
