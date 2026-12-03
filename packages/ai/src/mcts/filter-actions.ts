@@ -106,10 +106,12 @@ export function isPointlessAction(state: GameState, action: Action, legalActions
   // Hidden Influence follow-up choice:
   // 1) When a Noble or Hero is present, don't waste the 1-PP card moving a
   //    Peasant unless Raise the Militia or Peasant Harvest makes Peasants relevant.
-  // 2) Don't self-sabotage by pulling the sole Noble out of a region where
-  //    Lasha already has >=2 corruption-laying figures (no War Cry) unless the
-  //    destination opens a fresh Lasha DAC region (>=2 Lasha corruption figures,
-  //    no Noble/Hero yet).
+  // 2) Don't self-sabotage by pulling the sole Noble/Hero out of a non-War-Cry
+  //    region where Lasha has untipped corruption-laying figures unless the
+  //    destination opens a fresh Lasha DAC region of equal or greater strength.
+  // 3) For Noble moves, prune dead destinations (already has Noble/Hero without
+  //    Sweet Lies synergy, or Lasha has 0 figures and can't reach it with remaining
+  //    PP) whenever a useful Hidden Influence move exists.
   if (action.kind === 'card_on_play_choice' && action.cardId === 'lasha_hidden_influence') {
     const { token, toRegion } = (action.choices as { token?: string; toRegion?: RegionId }) ?? {};
     const reg = state.regions[action.regionId];
@@ -118,23 +120,79 @@ export function isPointlessAction(state: GameState, action: Action, legalActions
         !isWorldCardActive(state, 'peasant_harvest')) {
       if (reg && reg.tokens.some(t => t === 'noble' || t === 'hero')) return true;
     }
-    if (token === 'noble' && reg && toRegion) {
+    const lashaPs = state.powers['lasha'];
+    const lashaRavers = lashaPs?.upgradesInPlay.includes('lasha_ravers_up') ?? false;
+    const countCorrFigs = (r: RegionId) =>
+      followersInRegion(state, r).filter(f =>
+        !f.tipped &&
+        (f.controlledBy ?? f.power) === 'lasha' &&
+        (f.class === 'cultist' || (lashaRavers && f.class === 'warrior' && f.power === 'lasha')),
+      ).length;
+    const isWarCry = (r: RegionId) => {
+      const rg = state.regions[r];
+      if (!rg) return false;
+      const ch = rg.chaosCards.some(c => c !== null && c.cardId === 'tenzen_changer_of_fate');
+      return !ch && rg.chaosCards.some(c => c !== null && c.cardId === 'xarm_war_cry');
+    };
+    const remPP = lashaPs?.powerPoints ?? 0;
+    const lashaOccupied = new Set<RegionId>();
+    for (const f of lashaPs?.followers ?? []) {
+      if (f.regionId !== null && (!f.controlledBy || f.controlledBy === 'lasha')) lashaOccupied.add(f.regionId);
+    }
+    const isLashaReachable = (r: RegionId): boolean => {
+      if (lashaOccupied.has(r)) return true;
+      if (remPP < 1) return false;
+      if (lashaOccupied.size === 0) return true; // first figure can go anywhere
+      return (ADJACENCY[r] ?? []).some(nb => lashaOccupied.has(nb));
+    };
+    const hasSweetLiesSynergy = (r: RegionId): boolean => {
+      const rg = state.regions[r];
+      if (!rg) return false;
+      if (rg.chaosCards.some(c => c !== null && c.cardId === 'lasha_sweet_lies')) return true;
+      return remPP >= 1 && cardSlotsAvailable(state, r) > 0 && (lashaPs?.hand.includes('lasha_sweet_lies') ?? false);
+    };
+
+    if ((token === 'noble' || token === 'hero') && reg && toRegion) {
       const nobleHeroCount = reg.tokens.filter(t => t === 'noble' || t === 'hero').length;
-      const changer = reg.chaosCards.some(c => c !== null && c.cardId === 'tenzen_changer_of_fate');
-      const warCry = !changer && reg.chaosCards.some(c => c !== null && c.cardId === 'xarm_war_cry');
-      if (nobleHeroCount === 1 && !warCry) {
-        const lashaRavers = state.powers['lasha']?.upgradesInPlay.includes('lasha_ravers_up') ?? false;
-        const countCorrFigs = (r: RegionId) =>
-          followersInRegion(state, r).filter(f =>
-            !f.tipped &&
-            (f.controlledBy ?? f.power) === 'lasha' &&
-            (f.class === 'cultist' || (lashaRavers && f.class === 'warrior' && f.power === 'lasha')),
-          ).length;
-        if (countCorrFigs(action.regionId) >= 2) {
+      if (nobleHeroCount === 1 && !isWarCry(action.regionId)) {
+        const srcCorr = countCorrFigs(action.regionId);
+        if (srcCorr >= 1) {
           const dest = state.regions[toRegion];
-          const destHasNobleOrHero = dest?.tokens.some(t => t === 'noble' || t === 'hero') ?? false;
-          if (destHasNobleOrHero || countCorrFigs(toRegion) < 2) return true;
+          const destHasNH = dest?.tokens.some(t => t === 'noble' || t === 'hero') ?? false;
+          const destCorr = countCorrFigs(toRegion);
+          const minNeeded = srcCorr >= 2 ? 2 : 1;
+          if (token === 'noble' && (destHasNH || isWarCry(toRegion) || destCorr < minNeeded)) return true;
         }
+      }
+    }
+    if (token === 'noble' && toRegion) {
+      const dest = state.regions[toRegion];
+      if (!dest || dest.ruinationCardIndex !== null) return true;
+      const destHasNH = dest.tokens.some(t => t === 'noble' || t === 'hero');
+      const isGoodNobleDest = (r: RegionId): boolean => {
+        const d = state.regions[r];
+        if (!d || d.ruinationCardIndex !== null || isWarCry(r)) return false;
+        const dHasNH = d.tokens.some(t => t === 'noble' || t === 'hero');
+        if (dHasNH && !hasSweetLiesSynergy(r)) return false;
+        return lashaOccupied.has(r) || (remPP >= 1 && isLashaReachable(r));
+      };
+      if (!isGoodNobleDest(toRegion)) {
+        // Prune dead Noble destination whenever any useful Hidden Influence option exists.
+        if (legalActions && legalActions.some(a => {
+          if (a.kind !== 'card_on_play_choice' || a.cardId !== 'lasha_hidden_influence') return false;
+          const ch = (a.choices as { token?: string; toRegion?: RegionId }) ?? {};
+          if (!ch.toRegion) return false;
+          if (ch.token === 'noble') return isGoodNobleDest(ch.toRegion);
+          if (ch.token === 'hero') {
+            return followersInRegion(state, ch.toRegion).some(f => (f.controlledBy ?? f.power) !== 'lasha');
+          }
+          return false;
+        })) {
+          return true;
+        }
+        // Even without legalActions, never stack a Noble into an already-Noble/Hero
+        // region without Sweet Lies synergy when another open non-NH region exists.
+        if (destHasNH && !hasSweetLiesSynergy(toRegion)) return true;
       }
     }
     return false;
@@ -215,6 +273,49 @@ export function isPointlessAction(state: GameState, action: Action, legalActions
       if (canPlayCardInOtherRegion(state, power, action.cardId, action.toRegion, r =>
         followersInRegion(state, r, power).some(f => !f.protected),
       )) return true;
+      return false;
+    }
+    // 2nd tier: prefer shielding an unprotected figure in a region where an
+    // enemy can actually roll battle dice over a completely safe region.
+    const xarmHeartseekers = state.powers['xarm']?.upgradesInPlay.includes('xarm_heartseekers_up') ?? false;
+    const regionHasEnemyThreat = (r: RegionId): boolean => {
+      const reg = state.regions[r];
+      if (!reg) return false;
+      if (isWorldCardActive(state, 'mittelreich_diplomacy') && reg.tokens.includes('event')) return false;
+      const changer = reg.chaosCards.some(c => c !== null && c.cardId === 'tenzen_changer_of_fate');
+      if (!changer && reg.chaosCards.some(c => c !== null && c.cardId === 'lasha_ecstasy')) return false;
+      if (!changer && reg.chaosCards.some(c => c !== null && c.cardId === 'xarm_war_frenzy')) return true;
+      return followersInRegion(state, r).some(f => {
+        const ctrl = f.controlledBy ?? f.power;
+        if (ctrl === power || f.tipped) return false;
+        if (f.class === 'warrior' || f.class === 'incarnation') return true;
+        return ctrl === 'xarm' && f.class === 'cultist' && xarmHeartseekers;
+      });
+    };
+    if (!regionHasEnemyThreat(action.toRegion)) {
+      // Allow shield-then-move combo: a figure on the board can be summoned to
+      // ANY region Tenzen occupies or touches, so if Tenzen has >=1 PP and any
+      // reachable threatened region has 0 open card slots, keep shielding legal.
+      let canShieldAndMoveToFullThreat = false;
+      if ((state.powers[power]?.powerPoints ?? 0) >= 1) {
+        const reachable = new Set<RegionId>();
+        for (const f of state.powers[power]?.followers ?? []) {
+          if (f.regionId !== null && !f.tipped && (!f.controlledBy || f.controlledBy === power)) {
+            reachable.add(f.regionId);
+            for (const nb of ADJACENCY[f.regionId] ?? []) reachable.add(nb);
+          }
+        }
+        for (const dest of reachable) {
+          if (dest !== action.toRegion && cardSlotsAvailable(state, dest) === 0 && regionHasEnemyThreat(dest)) {
+            canShieldAndMoveToFullThreat = true;
+            break;
+          }
+        }
+      }
+      if (!canShieldAndMoveToFullThreat &&
+          canPlayCardInOtherRegion(state, power, action.cardId, action.toRegion, r =>
+            followersInRegion(state, r, power).some(f => !f.protected) && regionHasEnemyThreat(r),
+          )) return true;
     }
     return false;
   }
@@ -252,14 +353,37 @@ export function isPointlessAction(state: GameState, action: Action, legalActions
     }
     return false;
   }
+  if (action.cardId === 'lasha_depraved_infiltration') {
+    // 0-cost corruption token: avoid sprinkling onto a completely cold region
+    // (0 Lasha figs, 0 Lasha corr, <2 total corr) when an active region exists.
+    const totCorrHere = Object.values(region.corruptionTokens).reduce((s, v) => s + v, 0);
+    if (ownFigs.length === 0 && ownCorr === 0 && totCorrHere < 2) {
+      if (canPlayCardInOtherRegion(state, power, action.cardId, action.toRegion, r => {
+        const reg = state.regions[r];
+        if (!reg) return false;
+        const ch = reg.chaosCards.some(c => c !== null && c.cardId === 'tenzen_changer_of_fate');
+        if (!ch && reg.chaosCards.some(c => c !== null && c.cardId === 'xarm_war_cry')) return false;
+        const rc = Object.values(reg.corruptionTokens).reduce((s, v) => s + v, 0);
+        return (reg.corruptionTokens[power] ?? 0) > 0 || rc >= 2 ||
+          followersInRegion(state, r).some(f => (f.controlledBy ?? f.power) === power);
+      })) return true;
+    }
+    return false;
+  }
   if (action.cardId === 'lasha_debauched_royalty') {
     // 3 PP printed, 0 PP when region has >=3 total corruption tokens (without Changer of Fate).
-    // When a free (>=3 corruption) region is available, prune 3-PP regions so MCTS
-    // doesn't waste visits on paying 3 PP for +3 dom.
+    // 1) When a free (>=3 corruption) region is available, prune 3-PP regions so MCTS
+    //    doesn't waste visits on paying 3 PP for +3 dom.
+    // 2) Among free regions, prefer regions where Lasha has figures over empty ones.
     const costHere = getCardCost(state, power, action.cardId, action.toRegion);
     if (costHere > 0) {
       if (canPlayCardInOtherRegion(state, power, action.cardId, action.toRegion, r =>
         getCardCost(state, power, action.cardId, r) === 0,
+      )) return true;
+    } else if (ownFigs.length === 0) {
+      if (canPlayCardInOtherRegion(state, power, action.cardId, action.toRegion, r =>
+        getCardCost(state, power, action.cardId, r) === 0 &&
+        followersInRegion(state, r).some(f => (f.controlledBy ?? f.power) === power),
       )) return true;
     }
   }
@@ -294,24 +418,109 @@ export function isPointlessAction(state: GameState, action: Action, legalActions
     case 'tenzen_the_meddling_of_rats':
       return enemyFigs.length === 0;
 
+    // Ritual Death (1 PP) & Bloody Rebirth (2 PP): pointless when battle is
+    // suppressed, no enemy figures exist, or Xarm neither has an attacker here
+    // (nor War Frenzy for Ritual Death) nor enough remaining PP to summon one.
+    case 'xarm_ritual_death':
+    case 'xarm_bloody_rebirth': {
+      if (enemyFigs.length === 0) return true;
+      if (isWorldCardActive(state, 'mittelreich_diplomacy') && region.tokens.includes('event')) return true;
+      const changer = region.chaosCards.some(c => c !== null && c.cardId === 'tenzen_changer_of_fate');
+      if (!changer && region.chaosCards.some(c => c !== null && c.cardId === 'lasha_ecstasy')) return true;
+      const xarmHeartseekers = state.powers['xarm']?.upgradesInPlay.includes('xarm_heartseekers_up') ?? false;
+      const hasXarmAttacker = ownFigs.some(f =>
+        !f.tipped && (f.class === 'warrior' || f.class === 'incarnation' || (f.class === 'cultist' && xarmHeartseekers)),
+      );
+      if (hasXarmAttacker) return false;
+      if (action.cardId === 'xarm_ritual_death' && !changer &&
+          region.chaosCards.some(c => c !== null && c.cardId === 'xarm_war_frenzy')) {
+        return false;
+      }
+      const cardCost = getCardCost(state, power, action.cardId, action.toRegion);
+      const remPP = (state.powers['xarm']?.powerPoints ?? 0) - cardCost;
+      const stasisTax = changer ? 0 : 2 * region.chaosCards.filter(c => c !== null && c.cardId === 'tenzen_stasis_web').length;
+      const minAtkCost = (xarmHeartseekers ? 1 : 2) + stasisTax;
+      return remPP < minAtkCost;
+    }
+
+    // War Cry (1 PP): blocks corruption placement this round. Keep it legal
+    // whenever enemy corruption layers or corruption cards are present, OR an
+    // unpassed opponent could still flash-ruin the region this turn (totCorr + stones >= 6).
+    case 'xarm_war_cry': {
+      const lashaRavers = state.powers['lasha']?.upgradesInPlay.includes('lasha_ravers_up') ?? false;
+      const hasEnemyCorrSource = (r: RegionId): boolean => {
+        const reg = state.regions[r];
+        if (!reg) return false;
+        const ch = reg.chaosCards.some(c => c !== null && c.cardId === 'tenzen_changer_of_fate');
+        if (!ch && reg.chaosCards.some(c => c !== null && (c.cardId === 'gormen_deaths_perfume' || c.cardId === 'gormen_vile_consumption'))) {
+          return true;
+        }
+        return followersInRegion(state, r).some(f => {
+          const ctrl = f.controlledBy ?? f.power;
+          if (ctrl === power || f.tipped) return false;
+          return f.class === 'cultist' || (ctrl === 'lasha' && lashaRavers && f.class === 'warrior' && f.power === 'lasha');
+        });
+      };
+      if (hasEnemyCorrSource(action.toRegion)) return false;
+      const anyOpponentCanStillAct = state.activePowers.some(
+        p => p !== power && !state.powers[p]!.passedSummoning && (state.powers[p]!.powerPoints > 0 || state.powers[p]!.hand.length > 0),
+      );
+      if (!anyOpponentCanStillAct) return true;
+      const totCorr = Object.values(region.corruptionTokens).reduce((s, v) => s + v, 0);
+      const stones = region.tokens.filter(t => t === 'chaos_stone').length;
+      if (totCorr + stones >= 6) return false;
+      return canPlayCardInOtherRegion(state, power, action.cardId, action.toRegion, r => hasEnemyCorrSource(r));
+    }
+
+    // Pandemic (1 PP): -2 resistance in this region. Avoid playing in a region
+    // with 0 Gormen figures when another open region has Gormen figures, or when
+    // Gormen has no PP left to summon and cannot win domination there anyway.
+    case 'gormen_pandemic': {
+      if (ownFigs.length > 0) return false;
+      if (canPlayCardInOtherRegion(state, power, action.cardId, action.toRegion, r =>
+        followersInRegion(state, r, power).length > 0,
+      )) return true;
+      const cardCost = getCardCost(state, power, action.cardId, action.toRegion);
+      const remPP = (state.powers[power]?.powerPoints ?? 0) - cardCost;
+      if (remPP <= 0) {
+        const ratmen = region.tokens.filter(t => t === 'ratmen').length;
+        const reducedRes = region.baseValue - ratmen - 2;
+        if (1 <= reducedRes) return true; // solo 1-cost card cannot exceed reduced resistance
+        if (enemyFigs.length > 0) return true; // lowering resistance only helps enemy figs dominate
+      }
+      return false;
+    }
+
     // Need enemy cultists present
     case 'lasha_narcotic_musk':
       return enemyCultists.length === 0;
 
     // Plane of Ecstasy (2 PP): cancels battle dice in this region. Pointless
     // if fewer than 2 powers have figures here, Mittelreich Diplomacy already
-    // prevents battle here, or nobody present can roll any battle dice.
+    // prevents battle here, nobody present can roll any battle dice, or Lasha
+    // has 0 figures here and Xarm cannot roll battle dice here either (spending
+    // 2 PP just to protect Gormen/Tenzen from each other).
     case 'lasha_ecstasy': {
       if (isWorldCardActive(state, 'mittelreich_diplomacy') && region.tokens.includes('event')) return true;
       const powersHere = new Set(allFigs.map(f => f.controlledBy ?? f.power));
       if (powersHere.size < 2) return true;
       const xarmHeartseekers = state.powers['xarm']?.upgradesInPlay.includes('xarm_heartseekers_up') ?? false;
+      const changer = region.chaosCards.some(c => c !== null && c.cardId === 'tenzen_changer_of_fate');
+      const hasWarFrenzy = !changer && region.chaosCards.some(c => c !== null && c.cardId === 'xarm_war_frenzy');
       const hasAttacker = allFigs.some(f => {
+        if (f.tipped) return false;
         if (f.class === 'warrior' || f.class === 'incarnation') return true;
         return (f.controlledBy ?? f.power) === 'xarm' && f.class === 'cultist' && xarmHeartseekers;
       });
-      const hasWarFrenzy = region.chaosCards.some(c => c !== null && c.cardId === 'xarm_war_frenzy');
-      return !hasAttacker && !hasWarFrenzy;
+      if (!hasAttacker && !hasWarFrenzy) return true;
+      if (ownFigs.length === 0) {
+        const xarmAttacksHere = hasWarFrenzy || allFigs.some(f => {
+          if (f.tipped || (f.controlledBy ?? f.power) !== 'xarm') return false;
+          return f.class === 'warrior' || f.class === 'incarnation' || (f.class === 'cultist' && xarmHeartseekers);
+        });
+        if (!xarmAttacksHere) return true;
+      }
+      return false;
     }
 
     // Rain of Bile (1 PP): +1 defense to Gormen figures in this region.
@@ -357,20 +566,75 @@ export function isPointlessAction(state: GameState, action: Action, legalActions
       return movable.length === 0;
     }
 
-    // Sweet Lies: +2 dom per Noble or Hero token in region — useless without
+    // Sweet Lies (1 PP): +2 dom per Noble or Hero token in region.
+    // Prune without Noble/Hero, or when Lasha has 0 figures here and either
+    // another open Noble/Hero region has Lasha figures OR Lasha has no PP left
+    // to summon and cannot solo-dominate this region.
     case 'lasha_sweet_lies': {
       const nobleOrHero = region.tokens.filter(t => t === 'noble' || t === 'hero');
-      return nobleOrHero.length === 0;
+      if (nobleOrHero.length === 0) return true;
+      if (ownFigs.length === 0) {
+        if (canPlayCardInOtherRegion(state, power, action.cardId, action.toRegion, r => {
+          const rg = state.regions[r];
+          if (!rg || !rg.tokens.some(t => t === 'noble' || t === 'hero')) return false;
+          return followersInRegion(state, r).some(f => (f.controlledBy ?? f.power) === power);
+        })) return true;
+        const cardCost = getCardCost(state, power, action.cardId, action.toRegion);
+        const remPP = (state.powers[power]?.powerPoints ?? 0) - cardCost;
+        if (remPP <= 0) {
+          const ratmen = region.tokens.filter(t => t === 'ratmen').length;
+          const resistance = region.baseValue - ratmen;
+          const existingOwnCardDom = region.chaosCards.reduce((sum, c) => {
+            if (!c || c.playedBy !== power) return sum;
+            const def = CHAOS_CARDS.find(d => d.id === c.cardId);
+            return sum + (def?.cost ?? 0);
+          }, 0);
+          const soloDom = existingOwnCardDom + 1 + 2 * nobleOrHero.length;
+          if (soloDom <= resistance) return true;
+        }
+      }
+      return false;
     }
 
-    // Hidden Influence: block Peasant-only regions unless Raise the Militia or
-    // Peasant Harvest makes Peasants valuable to move.
+    // Hidden Influence (1 PP): block Peasant-only regions unless Raise the Militia
+    // or Peasant Harvest makes Peasants valuable to move. For Noble-only regions
+    // (no Hero, Peasants irrelevant), require at least one useful non-ruined
+    // destination (a non-Noble/Hero region where Lasha has figures or can reach
+    // with remaining PP, or Sweet Lies synergy) so Lasha doesn't pay 1 PP to toss
+    // a Noble into an empty/unreachable region.
     case 'lasha_hidden_influence': {
-      if (isWorldCardActive(state, 'raise_the_militia') || isWorldCardActive(state, 'peasant_harvest')) {
+      const peasantMatters = isWorldCardActive(state, 'raise_the_militia') || isWorldCardActive(state, 'peasant_harvest');
+      if (peasantMatters) {
         return !region.tokens.some(t => t === 'noble' || t === 'hero' || t === 'peasant');
       }
-      const movable = region.tokens.filter(t => t === 'noble' || t === 'hero');
-      return movable.length === 0;
+      const hasHero = region.tokens.includes('hero');
+      const hasNoble = region.tokens.includes('noble');
+      if (!hasHero && !hasNoble) return true;
+      if (hasHero) return false; // moving a Hero onto enemies is always potentially useful
+      const cardCost = getCardCost(state, power, action.cardId, action.toRegion);
+      const remPP = (state.powers[power]?.powerPoints ?? 0) - cardCost;
+      const lashaOccupied = new Set<RegionId>();
+      for (const f of state.powers[power]?.followers ?? []) {
+        if (f.regionId !== null && (!f.controlledBy || f.controlledBy === power)) lashaOccupied.add(f.regionId);
+      }
+      const hasUsefulDest = ALL_REGIONS.some(r => {
+        if (r === action.toRegion) return false;
+        const rg = state.regions[r];
+        if (!rg || rg.ruinationCardIndex !== null) return false;
+        const ch = rg.chaosCards.some(c => c !== null && c.cardId === 'tenzen_changer_of_fate');
+        if (!ch && rg.chaosCards.some(c => c !== null && c.cardId === 'xarm_war_cry')) return false;
+        const destHasNH = rg.tokens.some(t => t === 'noble' || t === 'hero');
+        if (destHasNH) {
+          return rg.chaosCards.some(c => c !== null && c.cardId === 'lasha_sweet_lies');
+        }
+        if (lashaOccupied.has(r)) return true;
+        if (remPP >= 1) {
+          if (lashaOccupied.size === 0) return true;
+          return (ADJACENCY[r] ?? []).some(nb => lashaOccupied.has(nb));
+        }
+        return false;
+      });
+      return !hasUsefulDest;
     }
 
     // Call to War: moves up to 2 own (non-musked) figures into this region

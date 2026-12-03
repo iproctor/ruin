@@ -166,7 +166,6 @@ export default function CinematicLayer({ subscribe, state, events, myPowers, pau
           } else {
             soon(() => {
               fx.burst([`slot-${ev.toRegion}-${ev.slotIndex}`, `region-${ev.toRegion}`], 'spell', ev.power, 0.8);
-              sound.spellImpact(ev.power);
             }, 60);
           }
           break;

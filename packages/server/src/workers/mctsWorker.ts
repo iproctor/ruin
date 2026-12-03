@@ -55,7 +55,9 @@ loadModelHere();
 const { state, power } = workerData as { state: GameState; power: Power };
 
 try {
-  const action = runMcts(state, power);
+  // Match H2H search depth (1000 iters) with a generous time ceiling so loaded
+  // machines don't truncate mid/late-game search at the 400ms default.
+  const action = runMcts(state, power, { iterations: 1000, timeMs: 2500 });
   parentPort!.postMessage({ ok: true, action });
 } catch (err) {
   parentPort!.postMessage({ ok: false, error: String(err) });

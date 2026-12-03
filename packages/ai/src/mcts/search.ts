@@ -1907,6 +1907,83 @@ function orderFastForwardSubactions(state: GameState, who: Power, candidates: Ac
     return [...candidates].sort((a, b) => scoreRemove(b) - scoreRemove(a));
   }
 
+  if (kind === 'card_on_play_choice') {
+    const first = candidates[0] as Extract<Action, { kind: 'card_on_play_choice' }>;
+    if (first.cardId === 'lasha_hidden_influence') {
+      const lashaRavers = state.powers['lasha']?.upgradesInPlay.includes('lasha_ravers_up') ?? false;
+      const xarmHeartseekers = state.powers['xarm']?.upgradesInPlay.includes('xarm_heartseekers_up') ?? false;
+      const countCorrFigs = (r: import('@ruin/engine').RegionId): number => {
+        let n = 0;
+        for (const p of state.activePowers) {
+          for (const f of state.powers[p]?.followers ?? []) {
+            if (f.regionId !== r || f.tipped) continue;
+            if ((f.controlledBy ?? f.power) !== 'lasha') continue;
+            if (f.class === 'cultist' || (lashaRavers && f.class === 'warrior' && f.power === 'lasha')) n++;
+          }
+        }
+        return n;
+      };
+      const hasXarmAtk = (r: import('@ruin/engine').RegionId): boolean =>
+        (state.powers['xarm']?.followers ?? []).some(f =>
+          f.regionId === r && !f.tipped && (!f.controlledBy || f.controlledBy === 'xarm') &&
+          (f.class === 'warrior' || f.class === 'incarnation' || (f.class === 'cultist' && xarmHeartseekers)),
+        );
+      const fromReg = state.regions[first.regionId];
+      const fromNH = fromReg?.tokens.filter(t => t === 'noble' || t === 'hero').length ?? 0;
+      const fromLashaCorr = countCorrFigs(first.regionId);
+      const scoreMove = (a: Action): number => {
+        const act = a as Extract<Action, { kind: 'card_on_play_choice' }>;
+        const { token, toRegion } = (act.choices as { token?: string; toRegion?: import('@ruin/engine').RegionId }) ?? {};
+        if (!toRegion) return -1e6;
+        const dest = state.regions[toRegion];
+        if (!dest || dest.ruinationCardIndex !== null) return -1e6;
+        const ch = dest.chaosCards.some(c => c !== null && c.cardId === 'tenzen_changer_of_fate');
+        const warCry = !ch && dest.chaosCards.some(c => c !== null && c.cardId === 'xarm_war_cry');
+        const destHasNH = dest.tokens.some(t => t === 'noble' || t === 'hero');
+        const destLashaCorr = countCorrFigs(toRegion);
+        if (token === 'noble') {
+          let score = 0;
+          if (!destHasNH && !warCry) {
+            if (destLashaCorr >= 2) score += 50;
+            else if (destLashaCorr === 1) score += 25;
+            else score += 5;
+          } else if (dest.chaosCards.some(c => c !== null && c.cardId === 'lasha_sweet_lies')) {
+            score += 12;
+          } else {
+            score -= 20;
+          }
+          if (fromNH === 1 && fromLashaCorr >= 1) score -= 35;
+          if (hasXarmAtk(toRegion)) score -= 12;
+          return score;
+        }
+        if (token === 'hero') {
+          let enemyCount = 0;
+          for (const p of state.activePowers) {
+            for (const f of state.powers[p]?.followers ?? []) {
+              if (f.regionId === toRegion && (f.controlledBy ?? f.power) !== 'lasha') enemyCount++;
+            }
+          }
+          return enemyCount * 10 - (destLashaCorr > 0 ? 15 : 0);
+        }
+        return -10; // peasant
+      };
+      return [...candidates].sort((a, b) => scoreMove(b) - scoreMove(a));
+    }
+    if (first.cardId === 'lasha_narcotic_musk') {
+      const scoreMusk = (a: Action): number => {
+        const act = a as Extract<Action, { kind: 'card_on_play_choice' }>;
+        const fid = (act.choices as { followerId?: string })?.followerId;
+        for (const p of state.activePowers) {
+          const f = state.powers[p]?.followers.find(x => x.id === fid);
+          if (!f) continue;
+          return (f.tipped ? 0 : 20) + (f.protected ? 10 : 0) + (p === 'tenzen' || p === 'gormen' ? 5 : 0);
+        }
+        return 0;
+      };
+      return [...candidates].sort((a, b) => scoreMusk(b) - scoreMusk(a));
+    }
+  }
+
   if (kind === 'tenzen_discard') {
     // Prefer discarding Shimmer or a duplicate card over keeping a clogged hand.
     const hand = state.powers['tenzen']?.hand ?? [];

@@ -814,32 +814,75 @@ export function RegionInfoTooltip({ state, regionId, x, y }: {
   const region = state.regions[regionId];
   if (!region) return null;
   const def = REGIONS[regionId];
+  const isRuined = region.ruinationCardIndex !== null;
   const tokenCounts = new Map<TokenType, number>();
   for (const t of region.tokens) tokenCounts.set(t, (tokenCounts.get(t) ?? 0) + 1);
+  const chaosStones = tokenCounts.get('chaos_stone') ?? 0;
   const corruptionTotal =
     (Object.values(region.corruptionTokens) as number[]).reduce((a, b) => a + b, 0) +
-    (tokenCounts.get('chaos_stone') ?? 0);
+    chaosStones;
   const tooltipFollowers = followersInRegion(state, regionId);
   // Per-power projected corruption placement (Shimmer / Ravers / Changer of
-  // Fate aware) — sum across powers for the tooltip's incoming-corruption hint.
-  const tooltipPowers: Power[] = ['xarm', 'gormen', 'tenzen', 'lasha'];
-  const cultCount = tooltipPowers
-    .map(pw => projectedCorruptionPlacement(state, regionId, pw))
-    .reduce((a, b) => a + b, 0);
-  const willRuin = corruptionTotal + cultCount >= 12;
+  // Fate aware).
+  const powers: Power[] = ['xarm', 'gormen', 'tenzen', 'lasha'];
+  const projectedByPower: Record<Power, number> = {
+    xarm: isRuined ? 0 : projectedCorruptionPlacement(state, regionId, 'xarm'),
+    gormen: isRuined ? 0 : projectedCorruptionPlacement(state, regionId, 'gormen'),
+    tenzen: isRuined ? 0 : projectedCorruptionPlacement(state, regionId, 'tenzen'),
+    lasha: isRuined ? 0 : projectedCorruptionPlacement(state, regionId, 'lasha'),
+  };
+  const cultCount = powers.reduce((sum, pw) => sum + projectedByPower[pw], 0);
+  const willRuin = !isRuined && corruptionTotal + cultCount >= 12;
   const resistance = getRegionResistance(state, regionId);
   const vp = region.conquestValue + (tokenCounts.get('noble') ?? 0);
 
   const presentPowers = new Set<Power>();
   for (const f of tooltipFollowers) presentPowers.add((f.controlledBy ?? f.power) as Power);
   for (const slot of region.chaosCards) if (slot) presentPowers.add(slot.playedBy);
-  const powers: Power[] = ['xarm', 'gormen', 'tenzen', 'lasha'];
   const domEntries = powers
     .filter(p => presentPowers.has(p))
     .map(p => ({ p, d: getPowerDomination(state, regionId, p) }));
 
+  const corruptionEntries = powers
+    .map(p => ({ p, count: region.corruptionTokens[p] ?? 0, incoming: projectedByPower[p] }))
+    .filter(({ count, incoming }) => count > 0 || incoming > 0)
+    .sort((a, b) => (b.count - a.count) || (b.incoming - a.incoming));
+
+  const estHeight = 250
+    + (isRuined ? 0 : domEntries.length * 20)
+    + corruptionEntries.length * 20
+    + (chaosStones > 0 ? 20 : 0)
+    + (willRuin ? 24 : 0);
   const left = Math.min(x + 14, window.innerWidth - 250);
-  const top  = Math.max(8, Math.min(y + 14, window.innerHeight - 330));
+  const top  = Math.max(8, Math.min(y + 14, window.innerHeight - estHeight));
+
+  const corruptionBreakdown = (
+    <>
+      <div className="gt-sublabel" style={{ marginTop: 8, marginBottom: 3 }}>
+        Corruption{' '}
+        <span style={{ color: 'var(--game-paper)', letterSpacing: '0.06em' }}>{corruptionTotal}</span>
+        {cultCount > 0 && (
+          <span className="gt-fade" style={{ letterSpacing: '0.04em' }}> (+{cultCount})</span>
+        )}
+      </div>
+      {corruptionEntries.length === 0 && chaosStones === 0 && <div className="gt-fade">—</div>}
+      {corruptionEntries.map(({ p, count, incoming }) => (
+        <div key={p} style={{ fontFamily: "'IM Fell English', serif", fontSize: '0.85rem' }}>
+          <span style={{ color: POWER_COLORS[p], fontFamily: "'Cinzel', serif", fontWeight: 700, fontSize: '0.72rem', letterSpacing: '0.16em' }}>{POWER_LABELS[p]}</span>
+          <span className="gt-fade"> · </span>
+          <span style={{ color: count > 0 ? 'var(--game-paper)' : 'var(--game-paper-fade)' }}>{count}</span>
+          {incoming > 0 && <span className="gt-fade"> (+{incoming})</span>}
+        </div>
+      ))}
+      {chaosStones > 0 && (
+        <div style={{ fontFamily: "'IM Fell English', serif", fontSize: '0.85rem' }}>
+          <span style={{ color: TOKEN_COLORS.chaos_stone, fontFamily: "'Cinzel', serif", fontWeight: 700, fontSize: '0.72rem', letterSpacing: '0.16em' }}>Chaos Stones</span>
+          <span className="gt-fade"> · </span>
+          <span style={{ color: 'var(--game-paper)' }}>{chaosStones}</span>
+        </div>
+      )}
+    </>
+  );
 
   return createPortal(
     <div className="gt" style={{ left, top, width: 240 }}>
@@ -859,10 +902,13 @@ export function RegionInfoTooltip({ state, regionId, x, y }: {
           <span className="gt-fade"> ({region.conquestValue} base + {tokenCounts.get('noble')} noble)</span>
         )}
       </div>
-      {region.ruinationCardIndex !== null ? (
-        <div className="gt-divider" style={{ paddingTop: 6, fontFamily: "'Cinzel', serif", fontWeight: 800, letterSpacing: '0.24em', color: RUINED_TEXT, fontSize: '0.85rem' }}>
-          RUINED
-        </div>
+      {isRuined ? (
+        <>
+          <div className="gt-divider" style={{ paddingTop: 6, fontFamily: "'Cinzel', serif", fontWeight: 800, letterSpacing: '0.24em', color: RUINED_TEXT, fontSize: '0.85rem' }}>
+            RUINED
+          </div>
+          {(corruptionEntries.length > 0 || chaosStones > 0) && corruptionBreakdown}
+        </>
       ) : (
         <>
           <div className="gt-sublabel" style={{ marginTop: 8, marginBottom: 3 }}>Domination</div>
@@ -874,10 +920,7 @@ export function RegionInfoTooltip({ state, regionId, x, y }: {
               <span style={{ color: d > resistance ? 'var(--game-paper)' : 'var(--game-paper-fade)' }}>{d}</span>
             </div>
           ))}
-          <div className="gt-body" style={{ fontSize: '0.85rem', marginTop: 6 }}>
-            <span className="gt-fade">corruption </span><strong style={{ color: 'var(--game-paper)', fontStyle: 'normal' }}>{corruptionTotal}</strong>
-            {cultCount > 0 && <span className="gt-fade"> (+{cultCount} incoming)</span>}
-          </div>
+          {corruptionBreakdown}
           {willRuin && (
             <div style={{ marginTop: 6, color: RUINED_TEXT, fontFamily: "'Cinzel', serif", fontWeight: 700, fontSize: '0.72rem', letterSpacing: '0.18em' }}>
               ⚠ May ruin this round

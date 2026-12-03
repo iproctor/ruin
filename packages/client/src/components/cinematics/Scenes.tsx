@@ -7,7 +7,6 @@ import { godArt, regionArt, anyCardArt } from '../../lib/art.js';
 import { PowerSigil } from '../PowerSigil.js';
 import GameCard from '../cards/GameCard.js';
 import { anchorRect, useFx } from '../fx/FxProvider.js';
-import { useSound } from '../../contexts/SoundContext.js';
 
 // ── Phase banner ─────────────────────────────────────────────────────────────
 
@@ -89,7 +88,6 @@ export function SpellReveal({ cardId, power, regionId, slotIndex, speed, onDone 
 }) {
   const ref = useRef<HTMLDivElement>(null);
   const fx = useFx();
-  const sound = useSound();
   const doneRef = useRef(onDone);
   doneRef.current = onDone;
 
@@ -122,12 +120,11 @@ export function SpellReveal({ cardId, power, regionId, slotIndex, speed, onDone 
     );
     const impact = setTimeout(() => {
       fx.burst(target ? { x: target.left + target.width / 2, y: target.top + target.height / 2 } : `region-${regionId}`, 'spell', power, 1);
-      sound.spellImpact(power);
       fx.shake(4, 320);
     }, total * 0.9);
     anim.onfinish = () => doneRef.current();
     return () => { clearTimeout(impact); anim.cancel(); };
-  }, [cardId, power, regionId, slotIndex, speed, fx, sound]);
+  }, [cardId, power, regionId, slotIndex, speed, fx]);
 
   return createPortal(
     <div className="cin-spell-layer">

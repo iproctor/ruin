@@ -464,4 +464,219 @@ describe('Step 1 MCTS forced-playout descent fix', () => {
     };
     expect(isPointlessAction(sWithXarm, rainNoAtk)).toBe(false);
   });
+
+  test('wasted-action filters prune dead ritual_death, bloody_rebirth, pandemic, fate_shield, depraved_infiltration, and war_cry plays', () => {
+    const base = makeSummoningState('xarm');
+    const xWar = base.powers.xarm.followers.find(f => f.class === 'warrior')!;
+    const gCult = base.powers.gormen.followers.find(f => f.class === 'cultist')!;
+    const [tCult1, tCult2] = base.powers.tenzen.followers.filter(f => f.class === 'cultist');
+    const lCult = base.powers.lasha.followers.find(f => f.class === 'cultist')!;
+
+    // Xarm with 1 PP left, Gormen cultist in norrsund, Xarm warrior only in talvimaa
+    const sXarm: GameState = {
+      ...base,
+      powers: {
+        ...base.powers,
+        xarm: { ...base.powers.xarm, powerPoints: 2, followers: base.powers.xarm.followers.map(f => f.id === xWar.id ? { ...f, regionId: 'talvimaa' } : f) },
+        gormen: { ...base.powers.gormen, followers: base.powers.gormen.followers.map(f => f.id === gCult.id ? { ...f, regionId: 'norrsund' } : f) },
+      },
+    };
+    // Ritual Death in norrsund: no Xarm attacker and only 1 PP left (<2 to summon warrior) -> pointless
+    expect(isPointlessAction(sXarm, { kind: 'summoning_play_card', power: 'xarm', cardId: 'xarm_ritual_death', toRegion: 'norrsund', slotIndex: 0 })).toBe(true);
+    // Bloody Rebirth in talvimaa: no enemy figures -> pointless
+    expect(isPointlessAction(sXarm, { kind: 'summoning_play_card', power: 'xarm', cardId: 'xarm_bloody_rebirth', toRegion: 'talvimaa', slotIndex: 0 })).toBe(true);
+    // War Cry in cold empty talvimaa pruned when enemy cultist is in norrsund,
+    // but ALLOWED if talvimaa has >=6 corruption+stones (potential flash-ruin this turn).
+    expect(isPointlessAction(sXarm, { kind: 'summoning_play_card', power: 'xarm', cardId: 'xarm_war_cry', toRegion: 'talvimaa', slotIndex: 0 })).toBe(true);
+    expect(isPointlessAction(sXarm, { kind: 'summoning_play_card', power: 'xarm', cardId: 'xarm_war_cry', toRegion: 'norrsund', slotIndex: 0 })).toBe(false);
+    const sXarmNearRuin: GameState = {
+      ...sXarm,
+      regions: {
+        ...sXarm.regions,
+        talvimaa: { ...sXarm.regions.talvimaa, corruptionTokens: { xarm: 0, gormen: 5, tenzen: 2, lasha: 0 } },
+      },
+    };
+    expect(isPointlessAction(sXarmNearRuin, { kind: 'summoning_play_card', power: 'xarm', cardId: 'xarm_war_cry', toRegion: 'talvimaa', slotIndex: 0 })).toBe(false);
+
+    // Gormen Pandemic in empty talvimaa pruned when Gormen has figure in norrsund
+    const sGormen = makeSummoningState('gormen');
+    const sG: GameState = {
+      ...sGormen,
+      powers: {
+        ...sGormen.powers,
+        gormen: { ...sGormen.powers.gormen, followers: sGormen.powers.gormen.followers.map(f => f.id === gCult.id ? { ...f, regionId: 'norrsund' } : f) },
+      },
+    };
+    expect(isPointlessAction(sG, { kind: 'summoning_play_card', power: 'gormen', cardId: 'gormen_pandemic', toRegion: 'talvimaa', slotIndex: 0 })).toBe(true);
+    expect(isPointlessAction(sG, { kind: 'summoning_play_card', power: 'gormen', cardId: 'gormen_pandemic', toRegion: 'norrsund', slotIndex: 0 })).toBe(false);
+
+    // Tenzen Fate Shield prefers Xarm-threatened talvimaa over safe norrsund,
+    // EXCEPT when an adjacent threatened region has 0 open card slots (shield-then-move combo).
+    const sTenzen = makeSummoningState('tenzen');
+    const sT: GameState = {
+      ...sTenzen,
+      powers: {
+        ...sTenzen.powers,
+        xarm: { ...sTenzen.powers.xarm, followers: sTenzen.powers.xarm.followers.map(f => f.id === xWar.id ? { ...f, regionId: 'talvimaa' } : f) },
+        tenzen: {
+          ...sTenzen.powers.tenzen,
+          followers: sTenzen.powers.tenzen.followers.map(f =>
+            f.id === tCult1!.id ? { ...f, regionId: 'norrsund' } :
+            f.id === tCult2!.id ? { ...f, regionId: 'talvimaa' } : f,
+          ),
+        },
+      },
+    };
+    expect(isPointlessAction(sT, { kind: 'summoning_play_card', power: 'tenzen', cardId: 'tenzen_fate_shield', toRegion: 'norrsund', slotIndex: 0 })).toBe(true);
+    expect(isPointlessAction(sT, { kind: 'summoning_play_card', power: 'tenzen', cardId: 'tenzen_fate_shield', toRegion: 'talvimaa', slotIndex: 0 })).toBe(false);
+    // Fill both card slots in volensk (adjacent to norrsund) with an Xarm warrior there -> shielding in norrsund is ALLOWED
+    const xWar2 = sT.powers.xarm.followers.filter(f => f.class === 'warrior')[1]!;
+    const sTCombo: GameState = {
+      ...sT,
+      regions: {
+        ...sT.regions,
+        volensk: {
+          ...sT.regions.volensk,
+          chaosCards: [
+            { cardId: 'xarm_war_cry', playedBy: 'xarm', slotIndex: 0, persistNextRound: false, placedAt: 1 },
+            { cardId: 'xarm_war_frenzy', playedBy: 'xarm', slotIndex: 1, persistNextRound: false, placedAt: 1 },
+          ],
+        },
+      },
+      powers: {
+        ...sT.powers,
+        xarm: { ...sT.powers.xarm, followers: sT.powers.xarm.followers.map(f => f.id === xWar2.id ? { ...f, regionId: 'volensk' } : f) },
+      },
+    };
+    expect(isPointlessAction(sTCombo, { kind: 'summoning_play_card', power: 'tenzen', cardId: 'tenzen_fate_shield', toRegion: 'norrsund', slotIndex: 0 })).toBe(false);
+
+    // Lasha Depraved Infiltration avoids cold volensk when Lasha has figure in norrsund
+    const sLasha = makeSummoningState('lasha');
+    const sL: GameState = {
+      ...sLasha,
+      powers: {
+        ...sLasha.powers,
+        lasha: { ...sLasha.powers.lasha, followers: sLasha.powers.lasha.followers.map(f => f.id === lCult.id ? { ...f, regionId: 'norrsund' } : f) },
+      },
+    };
+    expect(isPointlessAction(sL, { kind: 'summoning_play_card', power: 'lasha', cardId: 'lasha_depraved_infiltration', toRegion: 'volensk', slotIndex: 0 })).toBe(true);
+    expect(isPointlessAction(sL, { kind: 'summoning_play_card', power: 'lasha', cardId: 'lasha_depraved_infiltration', toRegion: 'norrsund', slotIndex: 0 })).toBe(false);
+  });
+
+  test('Lasha Round-3 filters: Hidden Influence, Sweet Lies, Ecstasy, Debauched Royalty', () => {
+    const sLasha = makeSummoningState('lasha');
+    const lCult1 = sLasha.powers.lasha.followers.find(f => f.class === 'cultist')!;
+    const gWar = sLasha.powers.gormen.followers.find(f => f.class === 'warrior')!;
+    const tCult = sLasha.powers.tenzen.followers.find(f => f.class === 'cultist')!;
+    const xWar = sLasha.powers.xarm.followers.find(f => f.class === 'warrior')!;
+
+    // 1. Hidden Influence choice: blocks pulling sole Noble from 1-Addict region to empty region,
+    //    and prunes moving Noble to already-Noble or empty unreachable regions when a Lasha region exists.
+    const sH: GameState = {
+      ...sLasha,
+      regions: {
+        ...sLasha.regions,
+        norrsund: { ...sLasha.regions.norrsund, tokens: ['noble'] },
+        talvimaa: { ...sLasha.regions.talvimaa, tokens: [] },
+        volensk: { ...sLasha.regions.volensk, tokens: ['noble'] },
+        pelascos: { ...sLasha.regions.pelascos, tokens: [] },
+      },
+      powers: {
+        ...sLasha.powers,
+        lasha: {
+          ...sLasha.powers.lasha,
+          powerPoints: 0,
+          followers: sLasha.powers.lasha.followers.map(f => f.id === lCult1.id ? { ...f, regionId: 'talvimaa' } : f),
+        },
+      },
+    };
+    const goodChoice = { kind: 'card_on_play_choice' as const, power: 'lasha' as const, cardId: 'lasha_hidden_influence', regionId: 'norrsund' as const, choices: { token: 'noble', fromRegion: 'norrsund', toRegion: 'talvimaa' } };
+    const stackChoice = { kind: 'card_on_play_choice' as const, power: 'lasha' as const, cardId: 'lasha_hidden_influence', regionId: 'norrsund' as const, choices: { token: 'noble', fromRegion: 'norrsund', toRegion: 'volensk' } };
+    const deadEmptyChoice = { kind: 'card_on_play_choice' as const, power: 'lasha' as const, cardId: 'lasha_hidden_influence', regionId: 'norrsund' as const, choices: { token: 'noble', fromRegion: 'norrsund', toRegion: 'pelascos' } };
+    const choices = [goodChoice, stackChoice, deadEmptyChoice];
+    expect(isPointlessAction(sH, goodChoice, choices)).toBe(false);
+    expect(isPointlessAction(sH, stackChoice, choices)).toBe(true);
+    expect(isPointlessAction(sH, deadEmptyChoice, choices)).toBe(true);
+
+    // Pulling sole Noble out of talvimaa (where Lasha has 1 Addict) to empty pelascos is blocked
+    const sHSelfSab: GameState = {
+      ...sH,
+      regions: { ...sH.regions, talvimaa: { ...sH.regions.talvimaa, tokens: ['noble'] } },
+    };
+    expect(isPointlessAction(sHSelfSab, {
+      kind: 'card_on_play_choice', power: 'lasha', cardId: 'lasha_hidden_influence',
+      regionId: 'talvimaa', choices: { token: 'noble', fromRegion: 'talvimaa', toRegion: 'pelascos' },
+    })).toBe(true);
+
+    // 2. Hidden Influence card play: pruned on Noble-only region when Lasha has 1 PP (0 remPP)
+    //    and all Lasha-occupied regions already have a Noble/Hero.
+    const sHCard: GameState = {
+      ...sH,
+      regions: {
+        ...sH.regions,
+        norrsund: { ...sH.regions.norrsund, tokens: ['noble'] },
+        talvimaa: { ...sH.regions.talvimaa, tokens: ['noble'] },
+      },
+      powers: {
+        ...sH.powers,
+        lasha: { ...sH.powers.lasha, powerPoints: 1 },
+      },
+    };
+    expect(isPointlessAction(sHCard, { kind: 'summoning_play_card', power: 'lasha', cardId: 'lasha_hidden_influence', toRegion: 'norrsund', slotIndex: 0 })).toBe(true);
+    // Allowed when talvimaa (Lasha-occupied) has NO Noble/Hero
+    const sHCardOk: GameState = { ...sHCard, regions: { ...sHCard.regions, talvimaa: { ...sHCard.regions.talvimaa, tokens: [] } } };
+    expect(isPointlessAction(sHCardOk, { kind: 'summoning_play_card', power: 'lasha', cardId: 'lasha_hidden_influence', toRegion: 'norrsund', slotIndex: 0 })).toBe(false);
+
+    // 3. Sweet Lies: prefers Noble region where Lasha has figures over empty Noble region
+    const sSL: GameState = {
+      ...sLasha,
+      regions: {
+        ...sLasha.regions,
+        norrsund: { ...sLasha.regions.norrsund, tokens: ['noble'] },
+        talvimaa: { ...sLasha.regions.talvimaa, tokens: ['noble'] },
+      },
+      powers: {
+        ...sLasha.powers,
+        lasha: { ...sLasha.powers.lasha, followers: sLasha.powers.lasha.followers.map(f => f.id === lCult1.id ? { ...f, regionId: 'talvimaa' } : f) },
+      },
+    };
+    expect(isPointlessAction(sSL, { kind: 'summoning_play_card', power: 'lasha', cardId: 'lasha_sweet_lies', toRegion: 'norrsund', slotIndex: 0 })).toBe(true);
+    expect(isPointlessAction(sSL, { kind: 'summoning_play_card', power: 'lasha', cardId: 'lasha_sweet_lies', toRegion: 'talvimaa', slotIndex: 0 })).toBe(false);
+
+    // 4. Ecstasy: pruned when Lasha has 0 figures and only Gormen vs Tenzen are fighting,
+    //    but ALLOWED when Xarm is attacking Gormen/Tenzen (denies Xarm battle DACs).
+    const sEcNoXarm: GameState = {
+      ...sLasha,
+      powers: {
+        ...sLasha.powers,
+        gormen: { ...sLasha.powers.gormen, followers: sLasha.powers.gormen.followers.map(f => f.id === gWar.id ? { ...f, regionId: 'volensk' } : f) },
+        tenzen: { ...sLasha.powers.tenzen, followers: sLasha.powers.tenzen.followers.map(f => f.id === tCult.id ? { ...f, regionId: 'volensk' } : f) },
+      },
+    };
+    expect(isPointlessAction(sEcNoXarm, { kind: 'summoning_play_card', power: 'lasha', cardId: 'lasha_ecstasy', toRegion: 'volensk', slotIndex: 0 })).toBe(true);
+    const sEcWithXarm: GameState = {
+      ...sEcNoXarm,
+      powers: {
+        ...sEcNoXarm.powers,
+        xarm: { ...sEcNoXarm.powers.xarm, followers: sEcNoXarm.powers.xarm.followers.map(f => f.id === xWar.id ? { ...f, regionId: 'volensk' } : f) },
+      },
+    };
+    expect(isPointlessAction(sEcWithXarm, { kind: 'summoning_play_card', power: 'lasha', cardId: 'lasha_ecstasy', toRegion: 'volensk', slotIndex: 0 })).toBe(false);
+
+    // 5. Debauched Royalty: among free (>=3 corr) regions, prefer one with Lasha figures
+    const sDR: GameState = {
+      ...sLasha,
+      regions: {
+        ...sLasha.regions,
+        norrsund: { ...sLasha.regions.norrsund, corruptionTokens: { xarm: 0, gormen: 3, tenzen: 0, lasha: 0 } },
+        talvimaa: { ...sLasha.regions.talvimaa, corruptionTokens: { xarm: 0, gormen: 0, tenzen: 0, lasha: 3 } },
+      },
+      powers: {
+        ...sLasha.powers,
+        lasha: { ...sLasha.powers.lasha, followers: sLasha.powers.lasha.followers.map(f => f.id === lCult1.id ? { ...f, regionId: 'talvimaa' } : f) },
+      },
+    };
+    expect(isPointlessAction(sDR, { kind: 'summoning_play_card', power: 'lasha', cardId: 'lasha_debauched_royalty', toRegion: 'norrsund', slotIndex: 0 })).toBe(true);
+    expect(isPointlessAction(sDR, { kind: 'summoning_play_card', power: 'lasha', cardId: 'lasha_debauched_royalty', toRegion: 'talvimaa', slotIndex: 0 })).toBe(false);
+  });
 });
