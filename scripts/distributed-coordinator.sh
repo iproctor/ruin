@@ -1009,14 +1009,14 @@ delta_dial = cur_dial - bl_dial
 if power == 'xarm':
     promote = delta >= promote_thr_xarm
 elif power == 'lasha':
-    # Lasha is a dial/VP hybrid (~66% dial wins, ~34% VP>=50 wins).
+    # Lasha is a dial-primary / VP-secondary hybrid (~66% dial wins, ~34% VP>=50 wins).
     # Match xarm's +2pp win-rate bar, credit dial speedups, and allow strong
-    # VP gains (+1.5 VP) only when win rate is also positive (preventing
-    # non-winning VP farming while unblocking genuine hybrid improvements).
+    # VP gains (+1.5 VP) only when win rate is positive AND dial didn't drop
+    # (preventing non-winning VP farming at the expense of dial speed).
     promote = (
         (delta >= promote_thr_xarm)
         or (delta_dial >= 0.15 and delta >= -0.01)
-        or (delta_vp >= 1.5 and delta >= 0.01)
+        or (delta_vp >= 1.5 and delta >= 0.01 and delta_dial >= -0.05)
     )
 else:
     promote = (delta >= promote_thr_win_other) or (delta_vp >= promote_thr_vp and delta >= -0.005)
@@ -1030,7 +1030,7 @@ elif power == 'xarm' and delta < -revert_thr:
     verdict = 'REVERT'
 elif power == 'lasha' and (delta < -0.05 or (delta < -catastrophic_revert_thr and delta_dial < -0.15)):
     verdict = 'REVERT'
-elif power == 'lasha' and delta < -revert_thr and delta_dial < -0.08:
+elif power == 'lasha' and ((delta < -revert_thr and delta_dial < -0.08) or (delta < -0.015 and delta_dial < -0.15)):
     verdict = 'SOFT_REVERT'
 elif power not in ('xarm', 'lasha') and delta < -catastrophic_revert_thr and delta_vp < -revert_vp_thr:
     verdict = 'REVERT'
