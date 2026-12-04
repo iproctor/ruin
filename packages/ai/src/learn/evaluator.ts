@@ -1,6 +1,10 @@
 import type { GameState, Power } from '@ruin/engine';
 import { Mlp, type ModelJson } from './mlp.js';
-import { extractFeatures, extractFeaturesAllPowers, powerIndex, POWERS } from './features.js';
+import {
+  extractFeaturesInto, extractFeaturesAllPowers, fillAllHandCardIndices,
+  FEATURE_DIM, HAND_BLOCK_OFFSET, HAND_BLOCK_DIM, powerIndex, POWERS,
+} from './features.js';
+import { loadNativeGraphRegion } from './native-mlp.js';
 
 /**
  * Loads trained models and exposes an evaluation function compatible with the
@@ -34,12 +38,47 @@ function disposeIfOwned(m: Mlp | null | undefined): void {
   }
 }
 
+// Cached native GraphRegionCtx handles for the 4 powers, refreshed whenever
+// models are loaded/swapped/cleared. Avoids Map lookups & env checks per leaf.
+let _all4Handles: [unknown, unknown, unknown, unknown] | null = null;
+let _all4EvalFn: NonNullable<NonNullable<ReturnType<typeof loadNativeGraphRegion>>['evalAll4']> | null = null;
+
+function refreshNativeAll4Cache(): void {
+  const nativeGr = loadNativeGraphRegion();
+  if (!nativeGr || !nativeGr.evalAll4) {
+    _all4Handles = null;
+    _all4EvalFn = null;
+    return;
+  }
+  const m0 = perPowerModels.get('xarm') ?? cachedModel;
+  const m1 = perPowerModels.get('gormen') ?? cachedModel;
+  const m2 = perPowerModels.get('tenzen') ?? cachedModel;
+  const m3 = perPowerModels.get('lasha') ?? cachedModel;
+  if (!m0 || !m1 || !m2 || !m3) {
+    _all4Handles = null;
+    _all4EvalFn = null;
+    return;
+  }
+  const h0 = m0.getNativeGraphHandle();
+  const h1 = m1.getNativeGraphHandle();
+  const h2 = m2.getNativeGraphHandle();
+  const h3 = m3.getNativeGraphHandle();
+  if (!h0 || !h1 || !h2 || !h3) {
+    _all4Handles = null;
+    _all4EvalFn = null;
+    return;
+  }
+  _all4Handles = [h0, h1, h2, h3];
+  _all4EvalFn = nativeGr.evalAll4;
+}
+
 export function loadModel(json: ModelJson): void {
   const prev = cachedModel;
   const next = Mlp.fromJson(json);
   ownedModels.add(next);
   cachedModel = next;
   if (prev !== next) disposeIfOwned(prev);
+  refreshNativeAll4Cache();
 }
 
 export function loadModelForPower(power: Power, json: ModelJson): void {
@@ -48,6 +87,7 @@ export function loadModelForPower(power: Power, json: ModelJson): void {
   ownedModels.add(next);
   perPowerModels.set(power, next);
   if (prev !== next) disposeIfOwned(prev);
+  refreshNativeAll4Cache();
 }
 
 /** Swap a pre-compiled (caller-cached) Mlp into a power slot without cloning
@@ -56,6 +96,7 @@ export function setModelForPower(power: Power, model: Mlp): void {
   const prev = perPowerModels.get(power);
   perPowerModels.set(power, model);
   if (prev !== model) disposeIfOwned(prev);
+  refreshNativeAll4Cache();
 }
 
 export function loadPolicyModelForPower(power: Power, json: ModelJson): void {
@@ -64,6 +105,7 @@ export function loadPolicyModelForPower(power: Power, json: ModelJson): void {
   ownedModels.add(next);
   perPowerPolicyModels.set(power, next);
   if (prev !== next) disposeIfOwned(prev);
+  refreshNativeAll4Cache();
 }
 
 export function clearModel(): void {
@@ -78,6 +120,7 @@ export function clearPerPowerModels(): void {
   for (const m of perPowerPolicyModels.values()) disposeIfOwned(m);
   perPowerModels.clear();
   perPowerPolicyModels.clear();
+  refreshNativeAll4Cache();
 }
 
 export function hasModel(): boolean {
@@ -103,6 +146,13 @@ export function loadModelsForPowers(models: Record<Power, ModelJson>): void {
   }
 }
 
+// Reusable scratch buffers for zero-alloc native batched evaluation.
+// Strictly synchronous — never escaped to callers.
+const _featScratch = new Float32Array(FEATURE_DIM);
+const _handCards = new Int32Array(64);
+const _handOffsets = new Int32Array(5);
+const _valsOut = new Float32Array(4);
+
 export function evaluateLearned(state: GameState, power: Power): number {
   if (state.winners !== null) {
     return state.winners.includes(power) ? 1.0 : 0.0;
@@ -113,7 +163,7 @@ export function evaluateLearned(state: GameState, power: Power): number {
   }
   // Pass `power` as the viewpoint so the model only sees the calling power's
   // own hand contents (not opponents' — those are hidden info).
-  const x = extractFeatures(state, power);
+  const x = extractFeaturesInto(state, power, _featScratch);
   // Scalar value head (outDim=1) directly predicts P(viewpoint wins) via
   // sigmoid. Brief mid-target experiment used outDim=2 (end, mid) — those
   // models are tolerated and read column 0 (end). Multi-power head
@@ -135,6 +185,21 @@ export function evaluateAllPowersLearned(state: GameState): Record<Power, number
       gormen: winners.includes('gormen') ? 1.0 : 0.0,
       tenzen: winners.includes('tenzen') ? 1.0 : 0.0,
       lasha: winners.includes('lasha') ? 1.0 : 0.0,
+    };
+  }
+  if (_all4Handles !== null && _all4EvalFn !== null) {
+    extractFeaturesInto(state, 'xarm', _featScratch);
+    fillAllHandCardIndices(state, _handCards, _handOffsets);
+    _all4EvalFn(
+      _all4Handles[0], _all4Handles[1], _all4Handles[2], _all4Handles[3],
+      _featScratch, FEATURE_DIM, HAND_BLOCK_OFFSET, HAND_BLOCK_DIM,
+      _handCards, _handOffsets, -1, _valsOut, null,
+    );
+    return {
+      xarm: _valsOut[0]!,
+      gormen: _valsOut[1]!,
+      tenzen: _valsOut[2]!,
+      lasha: _valsOut[3]!,
     };
   }
   const features = extractFeaturesAllPowers(state);
@@ -164,6 +229,26 @@ export function evaluateAllPowersAndPolicyLearned(
 ): { values: Record<Power, number>; policy: Float32Array | null } {
   if (state.winners !== null) {
     return { values: evaluateAllPowersLearned(state), policy: null };
+  }
+  if (_all4Handles !== null && _all4EvalFn !== null && (perPowerPolicyModels.size === 0 || !perPowerPolicyModels.has(policyPower))) {
+    extractFeaturesInto(state, 'xarm', _featScratch);
+    fillAllHandCardIndices(state, _handCards, _handOffsets);
+    const policy = new Float32Array(541);
+    const polIdx = powerIndex(policyPower);
+    _all4EvalFn(
+      _all4Handles[0], _all4Handles[1], _all4Handles[2], _all4Handles[3],
+      _featScratch, FEATURE_DIM, HAND_BLOCK_OFFSET, HAND_BLOCK_DIM,
+      _handCards, _handOffsets, polIdx, _valsOut, policy,
+    );
+    return {
+      values: {
+        xarm: _valsOut[0]!,
+        gormen: _valsOut[1]!,
+        tenzen: _valsOut[2]!,
+        lasha: _valsOut[3]!,
+      },
+      policy,
+    };
   }
   const features = extractFeaturesAllPowers(state);
   const values = { xarm: 0, gormen: 0, tenzen: 0, lasha: 0 } as Record<Power, number>;
@@ -204,7 +289,7 @@ export function policyForState(state: GameState, power: Power): Float32Array | n
   const model = perPowerPolicyModels.get(power) ?? perPowerModels.get(power) ?? cachedModel;
   if (model === null || model === undefined) return null;
   if (!model.hasPolicyHead()) return null;
-  const x = extractFeatures(state, power);
+  const x = extractFeaturesInto(state, power, _featScratch);
   const { policy } = model.forwardWithPolicy(x, power);
   return policy;
 }

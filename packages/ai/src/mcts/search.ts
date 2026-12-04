@@ -205,47 +205,109 @@ function makeRootPriors(
   return makeRootPriorInfoFromRaw(raw, state, rootActions, forPower)?.priors ?? null;
 }
 
+// Reusable scratch buffers for makeRootPriorInfoFromRaw / makeChildPriors.
+const _priorSlotCount = new Int16Array(541);
+const _priorUsedSlots = new Int16Array(541);
+let _priorActSlots = new Int16Array(256);
+
+function makePriorMapFromRaw(
+  raw: Float32Array,
+  state: GameState,
+  actions: Action[],
+): ((action: Action) => number) | null {
+  const N = actions.length;
+  if (N === 0) return null;
+  const actionDim = raw.length;
+  if (_priorActSlots.length < N) _priorActSlots = new Int16Array(N * 2);
+
+  let usedLen = 0;
+  let totalForLegal = 0;
+  for (let i = 0; i < N; i++) {
+    const idx = canonicalActionIndexForDim(actions[i]!, state, actionDim);
+    if (idx >= 0 && idx < actionDim) {
+      _priorActSlots[i] = idx;
+      const prev = _priorSlotCount[idx]!;
+      if (prev === 0) {
+        _priorUsedSlots[usedLen++] = idx;
+        totalForLegal += raw[idx]!;
+      }
+      _priorSlotCount[idx] = prev + 1;
+    } else {
+      _priorActSlots[i] = -1;
+    }
+  }
+  if (totalForLegal <= 0) {
+    for (let u = 0; u < usedLen; u++) _priorSlotCount[_priorUsedSlots[u]!] = 0;
+    return null;
+  }
+
+  const invTotal = 1 / totalForLegal;
+  const invN = 1 / N;
+  let finalTotal = 0;
+  const actionPriors = new Float64Array(N);
+  for (let i = 0; i < N; i++) {
+    const idx = _priorActSlots[i]!;
+    const p = idx >= 0 ? (raw[idx]! * invTotal) / _priorSlotCount[idx]! : invN;
+    actionPriors[i] = p;
+    finalTotal += p;
+  }
+  for (let u = 0; u < usedLen; u++) _priorSlotCount[_priorUsedSlots[u]!] = 0;
+
+  const invFinal = finalTotal > 0 ? 1 / finalTotal : 1;
+  const priorByAction = new Map<Action, number>();
+  for (let i = 0; i < N; i++) {
+    priorByAction.set(actions[i]!, actionPriors[i]! * invFinal);
+  }
+  return (action: Action) => priorByAction.get(action) ?? invN;
+}
+
 function makeRootPriorInfoFromRaw(
   raw: Float32Array,
   state: GameState,
   rootActions: Action[],
-  forPower?: Power,
+  _forPower?: Power,
   dirichlet?: { alpha: number; weight: number },
 ): RootPriorInfo | null {
   // 1. Per-slot raw policy mass. Dispatch canonical indexing by raw.length so
   // legacy 298-slot models and v2 541-slot models can coexist in the same game.
-  const actionDim = raw.length;
-  const slotPriors = new Map<number, number>();
-  const slotCount = new Map<number, number>();
-  for (const a of rootActions) {
-    const idx = canonicalActionIndexForDim(a, state, actionDim);
-    if (idx >= 0 && idx < actionDim) {
-      slotPriors.set(idx, raw[idx]!);
-      slotCount.set(idx, (slotCount.get(idx) ?? 0) + 1);
-    }
-  }
-  let totalForLegal = 0;
-  for (const v of slotPriors.values()) totalForLegal += v;
-  if (totalForLegal <= 0) return null;
-
-  // 2. Per-action raw prior. When several legal actions canonicalise to the
-  // same slot, split the slot's mass evenly among them so the action-level
-  // priors sum to 1 (matching the slot-level normalisation).
   const N = rootActions.length;
-  const actionPriors = new Array<number>(N);
-  const noisePriors = dirichlet && N > 0 ? new Array<number>(N).fill(0) : null;
+  const actionDim = raw.length;
+  if (_priorActSlots.length < N) _priorActSlots = new Int16Array(Math.max(N * 2, 256));
+
+  let usedLen = 0;
+  let totalForLegal = 0;
   for (let i = 0; i < N; i++) {
     const idx = canonicalActionIndexForDim(rootActions[i]!, state, actionDim);
     if (idx >= 0 && idx < actionDim) {
-      actionPriors[i] = (slotPriors.get(idx)! / totalForLegal) / slotCount.get(idx)!;
+      _priorActSlots[i] = idx;
+      const prev = _priorSlotCount[idx]!;
+      if (prev === 0) {
+        _priorUsedSlots[usedLen++] = idx;
+        totalForLegal += raw[idx]!;
+      }
+      _priorSlotCount[idx] = prev + 1;
     } else {
-      actionPriors[i] = 1 / N; // canonical-action lookup failed, uniform fallback
+      _priorActSlots[i] = -1;
     }
   }
+  if (totalForLegal <= 0) {
+    for (let u = 0; u < usedLen; u++) _priorSlotCount[_priorUsedSlots[u]!] = 0;
+    return null;
+  }
+
+  // 2. Per-action raw prior.
+  const invTotal = 1 / totalForLegal;
+  const invN = N > 0 ? 1 / N : 0;
+  const actionPriors = new Array<number>(N);
+  const noisePriors = dirichlet && N > 0 ? new Array<number>(N).fill(0) : null;
+  for (let i = 0; i < N; i++) {
+    const idx = _priorActSlots[i]!;
+    actionPriors[i] = idx >= 0 ? (raw[idx]! * invTotal) / _priorSlotCount[idx]! : invN;
+  }
+  for (let u = 0; u < usedLen; u++) _priorSlotCount[_priorUsedSlots[u]!] = 0;
 
   const cleanPriors = actionPriors.slice();
-  // 3. Dirichlet noise per legal action (NOT per slot — per-slot noise
-  // duplicates mass across same-slot actions and inflates effective noise).
+  // 3. Dirichlet noise per legal action
   if (dirichlet && N > 0) {
     const gammas = new Array<number>(N);
     let gtotal = 0;
@@ -259,33 +321,15 @@ function makeRootPriorInfoFromRaw(
     }
   }
 
-  // 4. Heuristic floors (per action) — both disabled. The free-card floor was
-  // causing indiscriminate region picks for tenzen's 0-cost cards (every region
-  // looked equally good). The urgent-retreat floor was causing weird forced-
-  // retreat play. Let policy head decide unaided.
-  // const FREE_CARD_PRIOR_FLOOR = 0.06;
-  // const URGENT_RETREAT_PRIOR_FLOOR = 0.25;
-  // for (let i = 0; i < N; i++) {
-  //   const a = rootActions[i]!;
-  //   if (isZeroCostCardPlay(state, a)) {
-  //     actionPriors[i] = Math.max(actionPriors[i]!, FREE_CARD_PRIOR_FLOOR);
-  //   }
-  //   if (forPower !== 'xarm' && isUrgentRetreatFromXarm(state, a)) {
-  //     actionPriors[i] = Math.max(actionPriors[i]!, URGENT_RETREAT_PRIOR_FLOOR);
-  //   }
-  // }
-
-  // 5. Renormalise after floors so total mass = 1. Without this, PUCT's
-  // effective exploration constant becomes state-dependent (lots of
-  // floor-firing actions = inflated total = different c_puct in practice).
+  // 5. Renormalise so total mass = 1.
   let finalTotal = 0;
   for (let i = 0; i < N; i++) finalTotal += actionPriors[i]!;
   if (finalTotal > 0) {
-    for (let i = 0; i < N; i++) actionPriors[i] = actionPriors[i]! / finalTotal;
+    const invFinal = 1 / finalTotal;
+    for (let i = 0; i < N; i++) actionPriors[i] = actionPriors[i]! * invFinal;
   }
 
-  // 6. Build per-action lookup. Action object identity is stable through
-  // selection/expansion, so we key the Map by action reference.
+  // 6. Build per-action lookup.
   const priorByAction = new Map<Action, number>();
   for (let i = 0; i < N; i++) priorByAction.set(rootActions[i]!, actionPriors[i]!);
   const noiseByAction = new Map<Action, number>();
@@ -296,8 +340,8 @@ function makeRootPriorInfoFromRaw(
   const cleanByAction = new Map<Action, number>();
   for (let i = 0; i < N; i++) cleanByAction.set(rootActions[i]!, cleanPriors[i]!);
   return {
-    priors: (action: Action) => priorByAction.get(action) ?? (1 / N),
-    cleanPriors: (action: Action) => cleanByAction.get(action) ?? (1 / N),
+    priors: (action: Action) => priorByAction.get(action) ?? invN,
+    cleanPriors: (action: Action) => cleanByAction.get(action) ?? invN,
     noisePriors: noisePriors
       ? (action: Action) => noiseByAction.get(action) ?? 0
       : null,
@@ -313,7 +357,7 @@ function makeChildPriors(
   const actingPower = state.pendingAction.waitingFor;
   const raw = rawPolicy !== undefined ? rawPolicy : policyForState(state, actingPower);
   if (raw === null) return null;
-  return makeRootPriorInfoFromRaw(raw, state, actions, actingPower)?.priors ?? null;
+  return makePriorMapFromRaw(raw, state, actions);
 }
 
 function makeForcedRootVisits(
@@ -724,7 +768,7 @@ function searchSharedIsMcts(
           nodeCache.set(handKey, rawPol);
         }
         if (rawPol !== null) {
-          priorFn = makeRootPriorInfoFromRaw(rawPol, curState, legal, waiting)?.priors ?? null;
+          priorFn = makePriorMapFromRaw(rawPol, curState, legal);
         }
       }
       const nodeUsePuct = priorFn !== null;

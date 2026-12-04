@@ -285,14 +285,40 @@ function renderWorldCardEffect(event: Extract<GameEvent, { type: 'world_card_eff
  * Legacy `push(msg)` is retained for call sites not yet migrated.
  */
 export class GameLog {
-  readonly entries: string[] = [];
   readonly events: GameEvent[] = [];
+  private _rawEntries: Array<GameEvent | string> = [];
+  private _rendered: string[] | null = null;
+  private _renderedUpTo = 0;
 
-  /** Emit a structured event: stores it and auto-generates a text entry. */
+  /**
+   * Human-readable log strings, rendered lazily on first access so MCTS
+   * simulations that never read text logs pay zero string-formatting cost.
+   */
+  get entries(): string[] {
+    let out = this._rendered;
+    if (out === null) {
+      out = [];
+      this._rendered = out;
+    }
+    const raw = this._rawEntries;
+    const len = raw.length;
+    for (let i = this._renderedUpTo; i < len; i++) {
+      const item = raw[i]!;
+      if (typeof item === 'string') {
+        out.push(item);
+      } else {
+        const text = renderText(item);
+        if (text !== null) out.push(text);
+      }
+    }
+    this._renderedUpTo = len;
+    return out;
+  }
+
+  /** Emit a structured event: stores it and defers text rendering until `.entries` is read. */
   emit(event: GameEvent): void {
     this.events.push(event);
-    const text = renderText(event);
-    if (text !== null) this.entries.push(text);
+    this._rawEntries.push(event);
   }
 
   /** Emit an event AND apply it to state. Single codepath for state changes. */
@@ -303,12 +329,14 @@ export class GameLog {
 
   /** Legacy: log a plain text message without a structured event. */
   push(msg: string): void {
-    this.entries.push(msg);
+    this._rawEntries.push(msg);
   }
 
-  /** Absorb all entries and events from another GameLog. */
+  /** Absorb all entries and events from another GameLog without forcing rendering. */
   absorb(other: GameLog): void {
-    this.entries.push(...other.entries);
-    this.events.push(...other.events);
+    const oRaw = other._rawEntries;
+    for (let i = 0; i < oRaw.length; i++) this._rawEntries.push(oRaw[i]!);
+    const oEv = other.events;
+    for (let i = 0; i < oEv.length; i++) this.events.push(oEv[i]!);
   }
 }

@@ -396,57 +396,70 @@ function getSummoningActions(state: GameState, power: Power): Action[] {
   // only the cheapest candidate per equivalence group so the AI doesn't waste
   // search time evaluating identical board states.
   const legalRegions = legalPlacementRegions(state, power);
-
-  // Pre-compute region counts and move caches for board moves
-  const regionCounts: Partial<Record<RegionId, number>> = {};
-  for (const f of p.followers) {
-    if (f.regionId !== null) regionCounts[f.regionId] = (regionCounts[f.regionId] ?? 0) + 1;
-  }
-  const moveCache = new Map<RegionId, RegionId[]>();
-
-  // Gather every (follower, toRegion, cost) candidate
-  type Candidate = { followerId: string; toRegion: RegionId; cost: number; key: string; carry?: boolean };
-  const candidates: Candidate[] = [];
   const tenzenHasApprentices = power === 'tenzen' &&
     p.upgradesInPlay.includes('tenzen_apprentices_up');
   const theExchangeActive = isWorldCardActive(state, 'the_exchange');
 
-  const freeRedeploySet = new Set(p.freeRedeployIds ?? []);
-  const makeKey = (f: typeof p.followers[0], toRegion: RegionId) =>
-    `${f.class}|${f.regionId ?? 'R'}|${toRegion}|${f.protected ? 1 : 0}|${f.controlledBy ?? ''}|${freeRedeploySet.has(f.id) ? 1 : 0}`;
+  const freeRedeployArr = p.freeRedeployIds;
+  const freeRedeploySet = freeRedeployArr && freeRedeployArr.length > 0 ? new Set(freeRedeployArr) : null;
+
+  // Deduplicate own followers BEFORE enumerating destination regions: two own
+  // followers with identical (class, regionId, protected, controlledBy,
+  // isFreeRedeploy) have identical getFollowerCost for every destination
+  // toRegion !== follower.regionId, so only the first representative is needed.
+  const seenReserve = new Set<number>();
+  const seenBoard = new Set<string>();
+  const killingGroundCache: Partial<Record<RegionId, boolean>> = {};
 
   // Reserve figures
-  for (const follower of p.followers) {
+  for (let i = 0; i < p.followers.length; i++) {
+    const follower = p.followers[i]!;
     if (follower.regionId !== null) continue;
-    for (const regionId of legalRegions) {
+    const clsBit = follower.class === 'cultist' ? 0 : follower.class === 'warrior' ? 1 : 2;
+    const frBit = freeRedeploySet !== null && freeRedeploySet.has(follower.id) ? 1 : 0;
+    const protBit = follower.protected ? 1 : 0;
+    const rKey = (clsBit << 2) | (protBit << 1) | frBit;
+    if (seenReserve.has(rKey)) continue;
+    seenReserve.add(rKey);
+    for (let ri = 0; ri < legalRegions.length; ri++) {
+      const regionId = legalRegions[ri]!;
       const cost = getFollowerCost(state, power, follower.class, follower.id, regionId);
       if (p.powerPoints < cost) continue;
-      candidates.push({ followerId: follower.id, toRegion: regionId, cost, key: makeKey(follower, regionId) });
+      actions.push({
+        kind: 'summoning_summon_figure',
+        power,
+        followerId: follower.id,
+        toRegion: regionId,
+      } satisfies SummonFigureAction);
     }
   }
 
   // Board figures (own)
-  for (const follower of p.followers) {
+  for (let i = 0; i < p.followers.length; i++) {
+    const follower = p.followers[i]!;
     if (follower.regionId === null) continue;
     if (follower.controlledBy && follower.controlledBy !== power) continue;
     const currentRegion = follower.regionId;
-    const hasKillingGround = countRegionCard(state, currentRegion, 'xarm_carnage_trap') > 0;
+    let hasKillingGround = killingGroundCache[currentRegion];
+    if (hasKillingGround === undefined) {
+      hasKillingGround = countRegionCard(state, currentRegion, 'xarm_carnage_trap') > 0;
+      killingGroundCache[currentRegion] = hasKillingGround;
+    }
     if (hasKillingGround && (follower.controlledBy ?? follower.power) !== 'xarm') continue;
 
-    let legalRegionsForMove = moveCache.get(currentRegion);
-    if (!legalRegionsForMove) {
-      legalRegionsForMove = (regionCounts[currentRegion] ?? 0) > 1
-        ? legalRegions
-        : legalPlacementRegions(state, power, follower.id);
-      moveCache.set(currentRegion, legalRegionsForMove);
-    }
+    const frBit = freeRedeploySet !== null && freeRedeploySet.has(follower.id) ? 1 : 0;
+    const bKey = `${follower.class}|${currentRegion}|${follower.protected ? 1 : 0}|${follower.controlledBy ?? ''}|${frBit}`;
+    if (seenBoard.has(bKey)) continue;
+    seenBoard.add(bKey);
+
     const autoCarryFromRuined = tenzenHasApprentices &&
       follower.class === 'cultist' &&
       !theExchangeActive &&
       isRuined(state.regions[currentRegion]!) &&
       state.regions[currentRegion]!.tokens.includes('chaos_stone');
-    for (const regionId of legalRegionsForMove) {
-      if (regionId === follower.regionId) continue;
+    for (let ri = 0; ri < legalRegions.length; ri++) {
+      const regionId = legalRegions[ri]!;
+      if (regionId === currentRegion) continue;
       const cost = getFollowerCost(state, power, follower.class, follower.id, regionId);
       if (p.powerPoints < cost) continue;
       // Moving an upgraded Apprentice out of a ruined region with a Chaos Stone
@@ -455,22 +468,34 @@ function getSummoningActions(state: GameState, power: Power): Action[] {
       // MCTS pause ply and lets leaf eval / round-end lookahead see the stone
       // arrive immediately.
       const carry = autoCarryFromRuined && !isRuined(state.regions[regionId]!) ? true : undefined;
-      candidates.push({ followerId: follower.id, toRegion: regionId, cost, key: makeKey(follower, regionId), ...(carry ? { carry } : {}) });
+      actions.push({
+        kind: 'summoning_summon_figure',
+        power,
+        followerId: follower.id,
+        toRegion: regionId,
+        ...(carry !== undefined ? { carry } : {}),
+      } satisfies SummonFigureAction);
     }
   }
 
   // Controlled figures (e.g. Narcotic Musk) — these are unique, no dedup needed
   for (const otherPower of state.activePowers) {
     if (otherPower === power) continue;
-    for (const follower of state.powers[otherPower]!.followers) {
+    const otherFollowers = state.powers[otherPower]!.followers;
+    for (let i = 0; i < otherFollowers.length; i++) {
+      const follower = otherFollowers[i]!;
       if (follower.regionId === null) continue;
       if ((follower.controlledBy ?? follower.power) !== power) continue;
       const currentRegion = follower.regionId;
-      const hasKillingGround = countRegionCard(state, currentRegion, 'xarm_carnage_trap') > 0;
+      let hasKillingGround = killingGroundCache[currentRegion];
+      if (hasKillingGround === undefined) {
+        hasKillingGround = countRegionCard(state, currentRegion, 'xarm_carnage_trap') > 0;
+        killingGroundCache[currentRegion] = hasKillingGround;
+      }
       if (hasKillingGround && power !== 'xarm') continue;
 
-      const movableRegions = legalPlacementRegions(state, power, follower.id);
-      for (const regionId of movableRegions) {
+      for (let ri = 0; ri < legalRegions.length; ri++) {
+        const regionId = legalRegions[ri]!;
         if (regionId === currentRegion) continue;
         const cost = getFollowerCost(state, power, follower.class, follower.id, regionId);
         if (p.powerPoints < cost) continue;
@@ -482,22 +507,6 @@ function getSummoningActions(state: GameState, power: Power): Action[] {
         } satisfies SummonFigureAction);
       }
     }
-  }
-
-  // Deduplicate own-figure candidates: keep cheapest per equivalence group
-  const best = new Map<string, Candidate>();
-  for (const c of candidates) {
-    const prev = best.get(c.key);
-    if (!prev || c.cost < prev.cost) best.set(c.key, c);
-  }
-  for (const c of best.values()) {
-    actions.push({
-      kind: 'summoning_summon_figure',
-      power,
-      followerId: c.followerId,
-      toRegion: c.toRegion,
-      ...(c.carry !== undefined ? { carry: c.carry } : {}),
-    } satisfies SummonFigureAction);
   }
 
   // Play card actions — dedupe so duplicate cards in hand don't produce identical actions

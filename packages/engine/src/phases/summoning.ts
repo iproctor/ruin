@@ -333,9 +333,12 @@ export function getFollowerCost(
   toRegion: RegionId,
 ): number {
   const def = FOLLOWERS[power]![cls]!;
-  let cost = state.powers[power]!.upgradesInPlay.some(u =>
-    UPGRADES.find(up => up.id === u)?.upgradeType === cls
-  ) ? (def.upgraded.cost) : def.base.cost;
+  const ups = state.powers[power]!.upgradesInPlay;
+  let upgraded = false;
+  for (let i = 0; i < ups.length; i++) {
+    if (UPGRADE_BY_ID[ups[i]!]?.upgradeType === cls) { upgraded = true; break; }
+  }
+  let cost = upgraded ? def.upgraded.cost : def.base.cost;
 
   // Gormen free Plaguecarrier in empty region (once per figure per round)
   if (power === 'gormen' && cls === 'cultist' &&

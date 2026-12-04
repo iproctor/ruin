@@ -234,6 +234,11 @@ export class Mlp {
     // Plain JS/bf16 MLP holds only JS TypedArrays — nothing to free.
   }
 
+  /** Native C GraphRegionCtx handle when backed by GraphRegionMlp, else null. */
+  getNativeGraphHandle(): unknown | null {
+    return null;
+  }
+
   /**
    * Value-head fast path for MCTS leaf evaluation. It avoids policy-head work
    * and output allocation when callers only need one scalar value.
@@ -673,6 +678,10 @@ class GraphRegionMlp {
       graphRegionFinalizer.unregister(this);
       this.native.destroy(handle);
     }
+  }
+
+  getNativeGraphHandle(): unknown | null {
+    return this.nativeHandle;
   }
 
   hasPolicyHead(): boolean {

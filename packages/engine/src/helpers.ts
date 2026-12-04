@@ -54,7 +54,12 @@ export function fatespinnerStoneBonus(state: GameState, regionId: RegionId): num
 }
 
 export function countToken(region: RegionState, type: RegionState['tokens'][number]): number {
-  return region.tokens.filter(t => t === type).length;
+  let count = 0;
+  const toks = region.tokens;
+  for (let i = 0; i < toks.length; i++) {
+    if (toks[i] === type) count++;
+  }
+  return count;
 }
 
 export function magicSymbolCount(state: GameState, regionId: RegionId): number {
@@ -104,13 +109,14 @@ export function regionsWithFigures(state: GameState, power: Power): RegionId[] {
 
 /** Regions where a power can legally place a new figure. */
 export function legalPlacementRegions(state: GameState, power: Power, figureBeingMoved?: string): RegionId[] {
-  const allRegions = Object.keys(state.regions) as RegionId[];
-
+  void figureBeingMoved;
   // Find all regions currently occupied by this power — including figures
   // this power controls via Narcotic Musk / Rapture (controlledBy === power).
   const occupied = new Set<RegionId>();
   for (const p of state.activePowers) {
-    for (const f of state.powers[p]!.followers) {
+    const followers = state.powers[p]!.followers;
+    for (let i = 0; i < followers.length; i++) {
+      const f = followers[i]!;
       if (f.regionId === null) continue;
       if ((f.controlledBy ?? f.power) !== power) continue;
       occupied.add(f.regionId);
@@ -119,14 +125,16 @@ export function legalPlacementRegions(state: GameState, power: Power, figureBein
 
   if (occupied.size === 0) {
     // No figures on board: can place anywhere (from reserve)
-    return allRegions;
+    return Object.keys(state.regions) as RegionId[];
   }
 
   // Can place in occupied regions or adjacent to them
   const legal = new Set<RegionId>(occupied);
   for (const r of occupied) {
-    for (const adj of ADJACENCY[r] ?? []) {
-      legal.add(adj);
+    const adjs = ADJACENCY[r];
+    if (!adjs) continue;
+    for (let i = 0; i < adjs.length; i++) {
+      legal.add(adjs[i]!);
     }
   }
   return [...legal];
@@ -139,12 +147,15 @@ export function cardSlotsAvailable(state: GameState, regionId: RegionId): number
   if (isRuined(region)) return 0;
 
   // Ratmen's Price: regions with Ratmen tokens have only 1 slot
-  const hasRatmen = region.tokens.includes('ratmen');
   const ratmensPriceActive = isWorldCardActive(state, 'ratmens_price');
-  const maxSlots = (hasRatmen && ratmensPriceActive) ? 1 : 2;
+  const maxSlots = (ratmensPriceActive && region.tokens.includes('ratmen')) ? 1 : 2;
 
-  const filled = region.chaosCards.filter(c => c !== null).length;
-  return Math.max(0, maxSlots - filled);
+  const cards = region.chaosCards;
+  let filled = 0;
+  for (let i = 0; i < cards.length; i++) {
+    if (cards[i] !== null) filled++;
+  }
+  return maxSlots > filled ? maxSlots - filled : 0;
 }
 
 export function isWorldCardActive(state: GameState, cardId: string): boolean {
@@ -153,7 +164,11 @@ export function isWorldCardActive(state: GameState, cardId: string): boolean {
 
 /** True when Tenzen's Changer of Fate (Null Weave) is played in `regionId`. */
 export function hasChangerOfFate(state: GameState, regionId: RegionId): boolean {
-  return state.regions[regionId]!.chaosCards.some(c => c?.cardId === 'tenzen_changer_of_fate');
+  const cards = state.regions[regionId]!.chaosCards;
+  for (let i = 0; i < cards.length; i++) {
+    if (cards[i]?.cardId === 'tenzen_changer_of_fate') return true;
+  }
+  return false;
 }
 
 /** Number of active copies of `cardId` in `regionId` (0 if cancelled by Changer of Fate). */
