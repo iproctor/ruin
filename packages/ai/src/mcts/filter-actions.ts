@@ -407,6 +407,26 @@ export function isPointlessAction(state: GameState, action: Action, legalActions
   }
   if (action.cardId === 'lasha_hollow_pact') {
     // Hollow Pact (0 PP, magic symbol): zeros enemy figure domination.
+    // 0) While Lasha can still summon figures this round, don't blind-fire Hollow
+    //    Pact into a region with 0 Lasha figures and no Lasha domination cards
+    //    (unless only 1 card slot remains in a region with enemies to deny).
+    //    Summon first, or play the 0-PP denial once summoning is done.
+    const canStillSummon = legalActions
+      ? legalActions.some(a => a.kind === 'summoning_summon_figure')
+      : (state.powers[power]?.powerPoints ?? 0) > 0 &&
+        (state.powers[power]?.followers.some(
+          f => f.regionId === null && (f.class === 'cultist' || (state.powers[power]?.powerPoints ?? 0) >= 2),
+        ) ?? false);
+    if (ownFigs.length === 0 && canStillSummon) {
+      const hasOwnCardDom = region.chaosCards.some(c => {
+        if (!c || c.playedBy !== power) return false;
+        if (c.cardId === 'lasha_sweet_lies') return true;
+        return (CHAOS_CARDS.find(d => d.id === c.cardId)?.cost ?? 0) > 0;
+      });
+      if (!hasOwnCardDom && (enemyFigs.length === 0 || cardSlotsAvailable(state, action.toRegion) >= 2)) {
+        return true;
+      }
+    }
     // 1) Prefer regions where BOTH Lasha and enemies have figures (swings dom to Lasha).
     // 2) Otherwise prefer enemyFigs > 0 while avoiding gifting Tenzen a magic symbol
     //    (regions with Tenzen figures, Chaos Stones, or existing magic symbols).
@@ -445,10 +465,18 @@ export function isPointlessAction(state: GameState, action: Action, legalActions
     return false;
   }
   if (action.cardId === 'lasha_depraved_infiltration') {
-    // 0-cost corruption token: avoid sprinkling onto a completely cold region
-    // (0 Lasha figs, 0 Lasha corr, <2 total corr) when an active region exists.
+    // 0-cost corruption token (no DAC): avoid sprinkling onto a completely cold
+    // region (0 Lasha figs, 0 Lasha corr, <2 total corr) while Lasha can still
+    // summon figures first, or when an active region exists.
     const totCorrHere = Object.values(region.corruptionTokens).reduce((s, v) => s + v, 0);
     if (ownFigs.length === 0 && ownCorr === 0 && totCorrHere < 2) {
+      const canStillSummon = legalActions
+        ? legalActions.some(a => a.kind === 'summoning_summon_figure')
+        : (state.powers[power]?.powerPoints ?? 0) > 0 &&
+          (state.powers[power]?.followers.some(
+            f => f.regionId === null && (f.class === 'cultist' || (state.powers[power]?.powerPoints ?? 0) >= 2),
+          ) ?? false);
+      if (canStillSummon) return true;
       if (canPlayCardInOtherRegion(state, power, action.cardId, action.toRegion, r => {
         const reg = state.regions[r];
         if (!reg) return false;
@@ -754,9 +782,18 @@ export function isPointlessAction(state: GameState, action: Action, legalActions
         }
         const cardCost = getCardCost(state, power, action.cardId, action.toRegion);
         const remPP = (state.powers[power]?.powerPoints ?? 0) - cardCost;
+        const soloDom = existingOwnCardDom + 1 + (existingSweetCopies + 1) * 2 * nobleOrHero.length;
         if (remPP <= 0) {
-          const soloDom = existingOwnCardDom + 1 + (existingSweetCopies + 1) * 2 * nobleOrHero.length;
           if (soloDom <= resistance) return true;
+        } else if (soloDom <= resistance && cardSlotsAvailable(state, action.toRegion) >= 2) {
+          // Don't spend 1 PP on Sweet Lies into a wide-open empty region that
+          // it cannot solo-dominate while Lasha can still summon a figure first.
+          const canStillSummon = legalActions
+            ? legalActions.some(a => a.kind === 'summoning_summon_figure')
+            : (state.powers[power]?.followers.some(
+                f => f.regionId === null && (f.class === 'cultist' || (state.powers[power]?.powerPoints ?? 0) >= 2),
+              ) ?? false);
+          if (canStillSummon) return true;
         }
       }
       return false;

@@ -869,5 +869,41 @@ describe('Step 1 MCTS forced-playout descent fix', () => {
       kind: 'card_on_play_choice', power: 'lasha', cardId: 'lasha_hidden_influence',
       regionId: 'the_barrens', choices: { token: 'noble', fromRegion: 'the_barrens', toRegion: 'pelascos' },
     })).toBe(true);
+
+    // 6. Hollow Pact: pruned in empty/ownF=0 wide-open regions while Lasha can still summon,
+    //    but allowed once Lasha has 0 PP (free opponent denial) or only 1 slot remains with enemies.
+    const sHPBlind: GameState = {
+      ...sLasha,
+      powers: {
+        ...sLasha.powers,
+        lasha: { ...sLasha.powers.lasha, powerPoints: 6 },
+        gormen: { ...sLasha.powers.gormen, followers: sLasha.powers.gormen.followers.map(f => f.id === gFigs[0]!.id ? { ...f, regionId: 'almerida' } : f) },
+      },
+    };
+    expect(isPointlessAction(sHPBlind, { kind: 'summoning_play_card', power: 'lasha', cardId: 'lasha_hollow_pact', toRegion: 'almerida', slotIndex: 0 })).toBe(true);
+    const sHPZeroPP: GameState = {
+      ...sHPBlind,
+      powers: { ...sHPBlind.powers, lasha: { ...sHPBlind.powers.lasha, powerPoints: 0 } },
+    };
+    expect(isPointlessAction(sHPZeroPP, { kind: 'summoning_play_card', power: 'lasha', cardId: 'lasha_hollow_pact', toRegion: 'almerida', slotIndex: 0 })).toBe(false);
+
+    // 7. Depraved Infiltration: pruned in cold region (ownF=0, ownCorr=0, totCorr<2) while Lasha
+    //    can still summon, but allowed once Lasha has a figure there or 0 PP.
+    expect(isPointlessAction(sHPBlind, { kind: 'summoning_play_card', power: 'lasha', cardId: 'lasha_depraved_infiltration', toRegion: 'norrsund', slotIndex: 0 })).toBe(true);
+    expect(isPointlessAction(sHPZeroPP, { kind: 'summoning_play_card', power: 'lasha', cardId: 'lasha_depraved_infiltration', toRegion: 'norrsund', slotIndex: 0 })).toBe(false);
+
+    // 8. Sweet Lies: pruned in wide-open empty region where soloDom <= resistance while Lasha can summon,
+    //    but allowed where soloDom > resistance (1 Noble in resistance-1 the_barrens -> dom 3 > 1).
+    const sSLEmpty: GameState = {
+      ...sLasha,
+      regions: {
+        ...sLasha.regions,
+        almerida: { ...sLasha.regions.almerida, tokens: ['noble'], chaosCards: [null, null] },
+        the_barrens: { ...sLasha.regions.the_barrens, tokens: ['noble'], chaosCards: [null, null] },
+      },
+      powers: { ...sLasha.powers, lasha: { ...sLasha.powers.lasha, powerPoints: 6 } },
+    };
+    expect(isPointlessAction(sSLEmpty, { kind: 'summoning_play_card', power: 'lasha', cardId: 'lasha_sweet_lies', toRegion: 'almerida', slotIndex: 0 })).toBe(true);
+    expect(isPointlessAction(sSLEmpty, { kind: 'summoning_play_card', power: 'lasha', cardId: 'lasha_sweet_lies', toRegion: 'the_barrens', slotIndex: 0 })).toBe(false);
   });
 });
