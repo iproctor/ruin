@@ -1009,10 +1009,15 @@ delta_dial = cur_dial - bl_dial
 if power == 'xarm':
     promote = delta >= promote_thr_xarm
 elif power == 'lasha':
-    # Lasha wins ~87% of its victories by dial (vp ~31-34 is a side effect).
-    # Gate on win rate or dial_mean instead of vp_mean so we never promote
-    # checkpoints that trade dial speed for non-winning VP.
-    promote = (delta >= 0.03) or (delta_dial >= 0.15 and delta >= -0.01)
+    # Lasha is a dial/VP hybrid (~66% dial wins, ~34% VP>=50 wins).
+    # Match xarm's +2pp win-rate bar, credit dial speedups, and allow strong
+    # VP gains (+1.5 VP) only when win rate is also positive (preventing
+    # non-winning VP farming while unblocking genuine hybrid improvements).
+    promote = (
+        (delta >= promote_thr_xarm)
+        or (delta_dial >= 0.15 and delta >= -0.01)
+        or (delta_vp >= 1.5 and delta >= 0.01)
+    )
 else:
     promote = (delta >= promote_thr_win_other) or (delta_vp >= promote_thr_vp)
 if games < min_games:

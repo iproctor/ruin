@@ -302,12 +302,14 @@ function computeProgressTarget(state: GameState): number[] {
         : power === 'gormen' && gormenDialBonus > 0
           ? gormenDialBonus * Math.min(ps.dialPosition, 5) / 5
           : 0;
-    // Lasha wins ~87% of its victories by 7-tick dial; discounting sub-45 VP
-    // keeps non-winning ~33-38 VP from overriding dial progress on losses,
-    // while still crediting genuine 45+ VP finishes.
-    const effVpProgress = power === 'lasha' && ps.victoryPoints < 45
-      ? vpProgress * 0.75
-      : vpProgress;
+    // Lasha is a dial/VP hybrid (~66% dial wins, ~34% VP wins). Smoothly
+    // discount sub-35 VP (0.80x) and ramp linearly to 1.0x over 35..50 VP
+    // so non-winning ~30-35 VP doesn't mask dial progress, without a cliff at 45.
+    const lashaVpWeight =
+      power === 'lasha'
+        ? 0.8 + 0.2 * Math.max(0, Math.min(1, (ps.victoryPoints - 35) / 15))
+        : 1.0;
+    const effVpProgress = vpProgress * lashaVpWeight;
     target[i] = Math.min(Math.max(effVpProgress, dialProgress) + dialMilestoneBonus, 1.0);
   }
   return target;
