@@ -1019,7 +1019,7 @@ elif power == 'lasha':
         or (delta_vp >= 1.5 and delta >= 0.01)
     )
 else:
-    promote = (delta >= promote_thr_win_other) or (delta_vp >= promote_thr_vp)
+    promote = (delta >= promote_thr_win_other) or (delta_vp >= promote_thr_vp and delta >= -0.005)
 if games < min_games:
     # Too few games for any verdict — never promote or (worse) revert a
     # candidate on a stalled cluster's near-zero sample.
