@@ -401,10 +401,41 @@ export function isPointlessAction(state: GameState, action: Action, legalActions
     return false;
   }
   if (action.cardId === 'lasha_hollow_pact') {
-    if (enemyFigs.length === 0) {
-      if (canPlayCardInOtherRegion(state, power, action.cardId, action.toRegion, r =>
-        followersInRegion(state, r).some(f => (f.controlledBy ?? f.power) !== power),
-      )) return true;
+    // Hollow Pact (0 PP, magic symbol): zeros enemy figure domination.
+    // 1) Prefer regions where BOTH Lasha and enemies have figures (swings dom to Lasha).
+    // 2) Otherwise prefer enemyFigs > 0 while avoiding gifting Tenzen a magic symbol
+    //    (regions with Tenzen figures, Chaos Stones, or existing magic symbols).
+    const feedsTenzenMagic = (r: RegionId): boolean => {
+      const rg = state.regions[r];
+      if (!rg) return false;
+      if (rg.tokens.includes('chaos_stone')) return true;
+      if (rg.chaosCards.some(c => c !== null && CHAOS_CARDS.some(d => d.id === c.cardId && d.hasMagicSymbol))) return true;
+      return followersInRegion(state, r).some(f => !f.tipped && (f.controlledBy ?? f.power) === 'tenzen');
+    };
+    const hasOwnAndEnemy = (r: RegionId): boolean => {
+      const figs = followersInRegion(state, r);
+      return figs.some(f => !f.tipped && (f.controlledBy ?? f.power) === power) &&
+        figs.some(f => !f.tipped && (f.controlledBy ?? f.power) !== power);
+    };
+    const hasEnemyOnlySafe = (r: RegionId): boolean =>
+      !feedsTenzenMagic(r) &&
+      followersInRegion(state, r).some(f => !f.tipped && (f.controlledBy ?? f.power) !== power);
+
+    const ownAndEnemyHere = ownFigs.length > 0 && enemyFigs.length > 0;
+    if (!ownAndEnemyHere) {
+      if (canPlayCardInOtherRegion(state, power, action.cardId, action.toRegion, hasOwnAndEnemy)) return true;
+      if (enemyFigs.length === 0) {
+        if (canPlayCardInOtherRegion(state, power, action.cardId, action.toRegion, hasEnemyOnlySafe)) return true;
+        if (canPlayCardInOtherRegion(state, power, action.cardId, action.toRegion, r =>
+          followersInRegion(state, r).some(f => (f.controlledBy ?? f.power) !== power),
+        )) return true;
+        if (feedsTenzenMagic(action.toRegion) &&
+            canPlayCardInOtherRegion(state, power, action.cardId, action.toRegion, r => !feedsTenzenMagic(r))) {
+          return true;
+        }
+      } else if (feedsTenzenMagic(action.toRegion)) {
+        if (canPlayCardInOtherRegion(state, power, action.cardId, action.toRegion, hasEnemyOnlySafe)) return true;
+      }
     }
     return false;
   }
@@ -430,6 +461,9 @@ export function isPointlessAction(state: GameState, action: Action, legalActions
     // 1) When a free (>=3 corruption) region is available, prune 3-PP regions so MCTS
     //    doesn't waste visits on paying 3 PP for +3 dom.
     // 2) Among free regions, prefer regions where Lasha has figures over empty ones.
+    // 3) Avoid dumping free +3 dom into an ownF=0 region where a single opponent
+    //    already has >=4 figures (unless Hollow Pact is active here) while Lasha still
+    //    has PP to summon first or another non-hopeless free region exists.
     const costHere = getCardCost(state, power, action.cardId, action.toRegion);
     if (costHere > 0) {
       if (canPlayCardInOtherRegion(state, power, action.cardId, action.toRegion, r =>
@@ -440,6 +474,19 @@ export function isPointlessAction(state: GameState, action: Action, legalActions
         getCardCost(state, power, action.cardId, r) === 0 &&
         followersInRegion(state, r).some(f => (f.controlledBy ?? f.power) === power),
       )) return true;
+      const changer = region.chaosCards.some(c => c !== null && c.cardId === 'tenzen_changer_of_fate');
+      const hasHollowPact = !changer && region.chaosCards.some(c => c !== null && c.cardId === 'lasha_hollow_pact');
+      if (!hasHollowPact) {
+        let maxOppFigs = 0;
+        for (const op of state.activePowers) {
+          if (op === power) continue;
+          const cnt = enemyFigs.filter(f => !f.tipped && (f.controlledBy ?? f.power) === op).length;
+          if (cnt > maxOppFigs) maxOppFigs = cnt;
+        }
+        if (maxOppFigs >= 4 && (state.powers[power]?.powerPoints ?? 0) > 0) {
+          return true;
+        }
+      }
     }
   }
 
@@ -675,7 +722,8 @@ export function isPointlessAction(state: GameState, action: Action, legalActions
 
     // Sweet Lies (1 PP): +2 dom per Noble or Hero token in region.
     // Prune without Noble/Hero, or when Lasha has 0 figures here and either
-    // another open Noble/Hero region has Lasha figures OR Lasha has no PP left
+    // another open Noble/Hero region has Lasha figures, Lasha already dominates
+    // this empty region via an existing Sweet Lies copy, or Lasha has no PP left
     // to summon and cannot solo-dominate this region.
     case 'lasha_sweet_lies': {
       const nobleOrHero = region.tokens.filter(t => t === 'noble' || t === 'hero');
@@ -686,17 +734,23 @@ export function isPointlessAction(state: GameState, action: Action, legalActions
           if (!rg || !rg.tokens.some(t => t === 'noble' || t === 'hero')) return false;
           return followersInRegion(state, r).some(f => (f.controlledBy ?? f.power) === power);
         })) return true;
+        const ratmen = region.tokens.filter(t => t === 'ratmen').length;
+        const resistance = region.baseValue - ratmen + (isWorldCardActive(state, 'raise_the_militia') ? region.tokens.filter(t => t === 'peasant').length : 0);
+        const existingOwnCardDom = region.chaosCards.reduce((sum, c) => {
+          if (!c || c.playedBy !== power) return sum;
+          const def = CHAOS_CARDS.find(d => d.id === c.cardId);
+          return sum + (def?.cost ?? 0);
+        }, 0);
+        const existingSweetCopies = region.chaosCards.filter(c => c !== null && c.cardId === 'lasha_sweet_lies').length;
+        // Redundant 2nd Sweet Lies in an empty region where Lasha already exceeds resistance.
+        if (enemyFigs.length === 0 && existingSweetCopies > 0 &&
+            existingOwnCardDom + existingSweetCopies * 2 * nobleOrHero.length > resistance) {
+          return true;
+        }
         const cardCost = getCardCost(state, power, action.cardId, action.toRegion);
         const remPP = (state.powers[power]?.powerPoints ?? 0) - cardCost;
         if (remPP <= 0) {
-          const ratmen = region.tokens.filter(t => t === 'ratmen').length;
-          const resistance = region.baseValue - ratmen;
-          const existingOwnCardDom = region.chaosCards.reduce((sum, c) => {
-            if (!c || c.playedBy !== power) return sum;
-            const def = CHAOS_CARDS.find(d => d.id === c.cardId);
-            return sum + (def?.cost ?? 0);
-          }, 0);
-          const soloDom = existingOwnCardDom + 1 + 2 * nobleOrHero.length;
+          const soloDom = existingOwnCardDom + 1 + (existingSweetCopies + 1) * 2 * nobleOrHero.length;
           if (soloDom <= resistance) return true;
         }
       }
@@ -704,19 +758,40 @@ export function isPointlessAction(state: GameState, action: Action, legalActions
     }
 
     // Hidden Influence (1 PP): block Peasant-only regions unless Raise the Militia
-    // or Peasant Harvest makes Peasants valuable to move. For Noble-only regions
+    // or Peasant Harvest makes Peasants relevant AND the Peasant actually affects
+    // a contested region (own figures here for Raise the Militia, or enemy attacker
+    // here / own attacker on board for Peasant Harvest). For Noble-only regions
     // (no Hero, Peasants irrelevant), require at least one useful non-ruined
-    // destination (a non-Noble/Hero region where Lasha has figures or can reach
-    // with remaining PP, or Sweet Lies synergy) so Lasha doesn't pay 1 PP to toss
-    // a Noble into an empty/unreachable region.
+    // destination so Lasha doesn't pay 1 PP to toss a Noble into an empty/unreachable region.
     case 'lasha_hidden_influence': {
-      const peasantMatters = isWorldCardActive(state, 'raise_the_militia') || isWorldCardActive(state, 'peasant_harvest');
-      if (peasantMatters) {
-        return !region.tokens.some(t => t === 'noble' || t === 'hero' || t === 'peasant');
-      }
+      const raiseMilitia = isWorldCardActive(state, 'raise_the_militia');
+      const peasantHarvest = isWorldCardActive(state, 'peasant_harvest');
       const hasHero = region.tokens.includes('hero');
       const hasNoble = region.tokens.includes('noble');
-      if (!hasHero && !hasNoble) return true;
+      const hasPeasant = region.tokens.includes('peasant');
+      if (!hasHero && !hasNoble) {
+        if (!hasPeasant || (!raiseMilitia && !peasantHarvest)) return true;
+        // Peasant-only region under Raise the Militia / Peasant Harvest:
+        // only useful if removing the Peasant helps Lasha's figures here,
+        // denies an enemy attacker (Peasant Harvest), or moves it onto a Lasha
+        // attacker on the board.
+        if (raiseMilitia && ownFigs.length > 0) return false;
+        if (peasantHarvest) {
+          const xarmHeartseekers = state.powers['xarm']?.upgradesInPlay.includes('xarm_heartseekers_up') ?? false;
+          const enemyAttackerHere = enemyFigs.some(f =>
+            !f.tipped && (f.class === 'warrior' || f.class === 'incarnation' ||
+              ((f.controlledBy ?? f.power) === 'xarm' && f.class === 'cultist' && xarmHeartseekers)),
+          );
+          if (enemyAttackerHere) return false;
+          const lashaHasAttackerOnBoard = (state.powers[power]?.followers ?? []).some(f =>
+            f.regionId !== null && f.regionId !== action.toRegion && !f.tipped &&
+            (!f.controlledBy || f.controlledBy === power) &&
+            (f.class === 'warrior' || f.class === 'incarnation'),
+          );
+          if (lashaHasAttackerOnBoard) return false;
+        }
+        return true;
+      }
       if (hasHero) return false; // moving a Hero onto enemies is always potentially useful
       const cardCost = getCardCost(state, power, action.cardId, action.toRegion);
       const remPP = (state.powers[power]?.powerPoints ?? 0) - cardCost;

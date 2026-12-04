@@ -793,4 +793,74 @@ describe('Step 1 MCTS forced-playout descent fix', () => {
     };
     expect(isPointlessAction(sDPWithFig, { kind: 'summoning_play_card', power: 'gormen', cardId: 'gormen_deaths_perfume', toRegion: 'mittelreich', slotIndex: 0 })).toBe(false);
   });
+
+  test('Lasha Round-4 filters: Hollow Pact magic guard, double Sweet Lies, Peasant Hidden Influence, hopeless Debauched Royalty', () => {
+    const sLasha = makeSummoningState('lasha');
+    const lCult = sLasha.powers.lasha.followers.find(f => f.class === 'cultist')!;
+    const gFigs = sLasha.powers.gormen.followers.slice(0, 4);
+    const tCult = sLasha.powers.tenzen.followers.find(f => f.class === 'cultist')!;
+
+    // 1. Hollow Pact: prefers own+enemy region (talvimaa) over enemy-only Tenzen/stone region (volensk),
+    //    and avoids gifting Tenzen a magic symbol on R1 when a non-stone region exists.
+    const sHP: GameState = {
+      ...sLasha,
+      regions: {
+        ...sLasha.regions,
+        volensk: { ...sLasha.regions.volensk, tokens: ['chaos_stone'] },
+        talvimaa: { ...sLasha.regions.talvimaa, tokens: [] },
+      },
+      powers: {
+        ...sLasha.powers,
+        lasha: { ...sLasha.powers.lasha, followers: sLasha.powers.lasha.followers.map(f => f.id === lCult.id ? { ...f, regionId: 'talvimaa' } : f) },
+        tenzen: { ...sLasha.powers.tenzen, followers: sLasha.powers.tenzen.followers.map(f => f.id === tCult.id ? { ...f, regionId: 'volensk' } : f) },
+        gormen: { ...sLasha.powers.gormen, followers: sLasha.powers.gormen.followers.map(f => f.id === gFigs[0]!.id ? { ...f, regionId: 'talvimaa' } : f) },
+      },
+    };
+    expect(isPointlessAction(sHP, { kind: 'summoning_play_card', power: 'lasha', cardId: 'lasha_hollow_pact', toRegion: 'volensk', slotIndex: 0 })).toBe(true);
+    expect(isPointlessAction(sHP, { kind: 'summoning_play_card', power: 'lasha', cardId: 'lasha_hollow_pact', toRegion: 'talvimaa', slotIndex: 0 })).toBe(false);
+
+    // 2. Sweet Lies: blocks redundant 2nd copy in empty the_barrens (baseValue 1, 1 Noble)
+    const sSL2: GameState = {
+      ...sLasha,
+      regions: {
+        ...sLasha.regions,
+        the_barrens: {
+          ...sLasha.regions.the_barrens,
+          tokens: ['noble'],
+          chaosCards: [{ cardId: 'lasha_sweet_lies', playedBy: 'lasha', slotIndex: 0, persistNextRound: false, placedAt: 1 }, null],
+        },
+      },
+    };
+    expect(isPointlessAction(sSL2, { kind: 'summoning_play_card', power: 'lasha', cardId: 'lasha_sweet_lies', toRegion: 'the_barrens', slotIndex: 1 })).toBe(true);
+
+    // 3. Hidden Influence on Peasant-only region under Raise the Militia: pruned when Lasha has 0 figures there,
+    //    allowed when Lasha has a figure there to lower resistance for domination.
+    const sHIP: GameState = {
+      ...sLasha,
+      worldTrack: { ...sLasha.worldTrack, slot1: 'raise_the_militia' },
+      regions: { ...sLasha.regions, norrsund: { ...sLasha.regions.norrsund, tokens: ['peasant'] } },
+    };
+    expect(isPointlessAction(sHIP, { kind: 'summoning_play_card', power: 'lasha', cardId: 'lasha_hidden_influence', toRegion: 'norrsund', slotIndex: 0 })).toBe(true);
+    const sHIPOwn: GameState = {
+      ...sHIP,
+      powers: { ...sHIP.powers, lasha: { ...sHIP.powers.lasha, followers: sHIP.powers.lasha.followers.map(f => f.id === lCult.id ? { ...f, regionId: 'norrsund' } : f) } },
+    };
+    expect(isPointlessAction(sHIPOwn, { kind: 'summoning_play_card', power: 'lasha', cardId: 'lasha_hidden_influence', toRegion: 'norrsund', slotIndex: 0 })).toBe(false);
+
+    // 4. Debauched Royalty: pruned when ownF=0 in a >=4-enemy-figure region while Lasha still has PP to summon
+    const gIds = new Set(gFigs.map(f => f.id));
+    const sDR: GameState = {
+      ...sLasha,
+      regions: {
+        ...sLasha.regions,
+        almerida: { ...sLasha.regions.almerida, corruptionTokens: { xarm: 0, gormen: 5, tenzen: 0, lasha: 0 } },
+      },
+      powers: {
+        ...sLasha.powers,
+        lasha: { ...sLasha.powers.lasha, powerPoints: 6 },
+        gormen: { ...sLasha.powers.gormen, followers: sLasha.powers.gormen.followers.map(f => gIds.has(f.id) ? { ...f, regionId: 'almerida' } : f) },
+      },
+    };
+    expect(isPointlessAction(sDR, { kind: 'summoning_play_card', power: 'lasha', cardId: 'lasha_debauched_royalty', toRegion: 'almerida', slotIndex: 0 })).toBe(true);
+  });
 });
