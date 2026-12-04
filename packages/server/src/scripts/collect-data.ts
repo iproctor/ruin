@@ -143,24 +143,25 @@ if (progressTargetMode !== 'absolute') {
 }
 const xarmClockPenalty = parseFloat(process.env.XARM_CLOCK_PENALTY ?? '0.25');
 const nonXarmFieldPenalty = parseFloat(process.env.NON_XARM_FIELD_PENALTY ?? '0.125');
-// Per-power zero-sum balanced target for tenzen & lasha (field=0.25 + xarm=0.25 = 0.50,
-// wb=0.35). Under field=0.125/wb=0.20, tenzen's target had r(lashaDial)=-0.002 and let
-// Ref lasha hit 50% wins in H2H; offline relabel + paired H2H verified +1.96 VP/+0.27 dial
-// on tenzen (cutting lasha 50%->37.5%) and +4.2pp/+0.58 dial on lasha, while gormen did
-// better keeping its stronger relative xarm focus (field=0.125, wb=0.20).
-const tenzenLashaFieldPenalty = parseFloat(process.env.TENZEN_LASHA_FIELD_PENALTY ?? '0.25');
-const tenzenLashaWinnerBonus = parseFloat(process.env.TENZEN_LASHA_WINNER_BONUS ?? '0.35');
+// Per-power zero-sum balanced target for all 3 non-xarm powers (field=0.25 +
+// xarm=0.25 = 0.50, wb=0.35). Previously gormen used field=0.125/wb=0.20, which
+// gave a +0.125 positive bias (avg target ~0.61 even at 17% win rate) and left
+// gormen settling for 2nd-place VP while xarm/tenzen/lasha closed out wins.
+const nonXarmBalancedFieldPenalty = parseFloat(process.env.TENZEN_LASHA_FIELD_PENALTY ?? '0.25');
+const nonXarmBalancedWinnerBonus = parseFloat(process.env.TENZEN_LASHA_WINNER_BONUS ?? '0.35');
 // Small capped bonus for Tenzen's early dial milestones (ticks 1-4: Chaos Stone,
-// Upgrade 1, +3 VP, Upgrade 2). Tenzen is a VP-win faction, so max(vp/55, dial/8)
-// gives 0 gradient to early dial ticks whenever VP dominates — leaving Tenzen's
-// value head blind to unlocking Power of Fate + Apprentices stone-chaining.
+// Upgrade 1, +3 VP, Upgrade 2) and Gormen's early dial milestones (ticks 1-5:
+// +3 VP, Remove Corr, Upgrade 1, +3 VP, Upgrade 2). Both are VP-win factions, so
+// max(vp/55, dial/dialMax) gives 0 gradient to early dial ticks whenever VP
+// dominates — leaving their value heads blind to unlocking Upgrade 1 & 2.
 const tenzenDialBonus = parseFloat(process.env.TENZEN_DIAL_BONUS ?? '0.04');
+const gormenDialBonus = parseFloat(process.env.GORMEN_DIAL_BONUS ?? '0.04');
 // Stretch deviation around 0.5 in relative progress mode so non-xarm targets
 // span [0, 1] with sd ~0.20 instead of compressing into [0.30, 0.65] (sd ~0.10),
 // giving both PUCT and the value-head BCE gradient proper dynamic range.
 const relativeTargetGain = parseFloat(process.env.RELATIVE_TARGET_GAIN ?? '2.0');
 if (progressTargetMode === 'relative' && xarmClockPenalty > 0) {
-  console.log(`[target] xarm clock penalty = ${xarmClockPenalty}; field penalty = ${nonXarmFieldPenalty} (tenzen/lasha=${tenzenLashaFieldPenalty}); relative gain = ${relativeTargetGain}`);
+  console.log(`[target] xarm clock penalty = ${xarmClockPenalty}; field penalty = ${nonXarmBalancedFieldPenalty}; wb = ${nonXarmBalancedWinnerBonus}; relative gain = ${relativeTargetGain}`);
 }
 
 // Per-power xarm target override. 'inherit' (default) uses the shared target
@@ -295,9 +296,12 @@ function computeProgressTarget(state: GameState): number[] {
     const ps = state.powers[power];
     const vpProgress = ps.victoryPoints / 55;
     const dialProgress = dialProgressForPower(state, power);
-    const dialMilestoneBonus = power === 'tenzen' && tenzenDialBonus > 0
-      ? tenzenDialBonus * Math.min(ps.dialPosition, 4) / 4
-      : 0;
+    const dialMilestoneBonus =
+      power === 'tenzen' && tenzenDialBonus > 0
+        ? tenzenDialBonus * Math.min(ps.dialPosition, 4) / 4
+        : power === 'gormen' && gormenDialBonus > 0
+          ? gormenDialBonus * Math.min(ps.dialPosition, 5) / 5
+          : 0;
     // Lasha wins ~87% of its victories by 7-tick dial; discounting sub-45 VP
     // keeps non-winning ~33-38 VP from overriding dial progress on losses,
     // while still crediting genuine 45+ VP finishes.
@@ -331,8 +335,8 @@ function computeRelativeProgressTarget(state: GameState): number[] {
     }
     const otherAvg = otherSum / Math.max(1, otherCount);
     const power = POWERS[i]!;
-    const baseFieldPenalty = (power === 'tenzen' || power === 'lasha')
-      ? tenzenLashaFieldPenalty
+    const baseFieldPenalty = power !== 'xarm'
+      ? nonXarmBalancedFieldPenalty
       : nonXarmFieldPenalty;
     const fieldPenalty = i !== xarmIdx && xarmClockPenalty > 0
       ? baseFieldPenalty
@@ -397,7 +401,7 @@ function computeBlendedTarget(state: GameState, rankWeight: number): number[] {
       : progress[i]!;
     const winnerBonus = winnerSet?.has(power) ? 1 : 0;
     const wWeight = winnerSet !== null
-      ? Math.min(Math.max((power === 'tenzen' || power === 'lasha') ? tenzenLashaWinnerBonus : winnerBonusWeight, 0), 1)
+      ? Math.min(Math.max(power !== 'xarm' ? nonXarmBalancedWinnerBonus : winnerBonusWeight, 0), 1)
       : 0;
     out[i] = (1 - wWeight) * base + wWeight * winnerBonus;
   }
@@ -846,7 +850,7 @@ for (let i = 0; i < gameCount; i++) {
       meta: {
         ...s.meta,
         actionDim: ACTION_DIM,
-        targetVersion: `rank_progress_blend_v1:${progressTargetMode}:xarm_clock=${xarmClockPenalty}:field=${nonXarmFieldPenalty}:tl_field=${tenzenLashaFieldPenalty}:winner_bonus=${winnerBonusWeight}:tl_wb=${tenzenLashaWinnerBonus}:gain=${relativeTargetGain}`,
+        targetVersion: `rank_progress_blend_v2:${progressTargetMode}:xarm_clock=${xarmClockPenalty}:field=${nonXarmBalancedFieldPenalty}:wb=${nonXarmBalancedWinnerBonus}:gdial=${gormenDialBonus}:tdial=${tenzenDialBonus}:gain=${relativeTargetGain}`,
         complete,
         stopReason,
         finalRounds: rounds,

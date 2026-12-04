@@ -268,6 +268,30 @@ export function isPointlessAction(state: GameState, action: Action, legalActions
     }
     return false;
   }
+  if (action.cardId === 'tenzen_changer_of_fate') {
+    // 0-cost magic symbol: cancels all other Chaos cards in this region.
+    // Avoid canceling Tenzen's own active persistent card (e.g. Stasis Web)
+    // when no enemy persistent card is present here and another open region
+    // has an enemy persistent card or a Chaos Stone.
+    const ownPersistent = region.chaosCards.some(c =>
+      c !== null && c.playedBy === power &&
+      (c.cardId === 'tenzen_stasis_web' || c.cardId === 'tenzen_persistence_matrix' || c.cardId === 'tenzen_shimmer'),
+    );
+    const enemyPersistent = region.chaosCards.some(c =>
+      c !== null && c.playedBy !== power && CHAOS_CARDS.some(def => def.id === c.cardId && def.timing === 'persistent'),
+    );
+    if (ownPersistent && !enemyPersistent) {
+      if (canPlayCardInOtherRegion(state, power, action.cardId, action.toRegion, r => {
+        const rg = state.regions[r];
+        if (!rg) return false;
+        const hasEnemyPers = rg.chaosCards.some(c =>
+          c !== null && c.playedBy !== power && CHAOS_CARDS.some(def => def.id === c.cardId && def.timing === 'persistent'),
+        );
+        return hasEnemyPers || rg.tokens.includes('chaos_stone');
+      })) return true;
+    }
+    return false;
+  }
   if (action.cardId === 'tenzen_fate_shield') {
     if (!ownFigs.some(f => !f.protected)) {
       if (canPlayCardInOtherRegion(state, power, action.cardId, action.toRegion, r =>
@@ -334,6 +358,30 @@ export function isPointlessAction(state: GameState, action: Action, legalActions
       if (canPlayCardInOtherRegion(state, power, action.cardId, action.toRegion, r =>
         followersInRegion(state, r).some(f => (f.controlledBy ?? f.power) !== power),
       )) return true;
+      return false;
+    }
+    // 2nd tier: -1 defense (min 1) only helps Gormen kill enemies with defense >= 2
+    // when Gormen actually has an attacker here (otherwise it can even help Xarm
+    // kill Lasha's upgraded Addicts / Tenzen's warriors). Prefer regions where
+    // Gormen has an untipped attacker AND an enemy has defense >= 2.
+    const lashaAddictsUp = state.powers['lasha']?.upgradesInPlay.includes('lasha_addicts_up') ?? false;
+    const isGoodTouchRegion = (r: RegionId): boolean => {
+      const figs = followersInRegion(state, r);
+      const hasGormenAtk = figs.some(f =>
+        !f.tipped && (f.controlledBy ?? f.power) === power &&
+        (f.class === 'warrior' || f.class === 'incarnation'),
+      );
+      if (!hasGormenAtk) return false;
+      return figs.some(f => {
+        if ((f.controlledBy ?? f.power) === power) return false;
+        if (f.class === 'warrior' || f.class === 'incarnation') return true;
+        return f.power === 'lasha' && f.class === 'cultist' && lashaAddictsUp;
+      });
+    };
+    if (!isGoodTouchRegion(action.toRegion)) {
+      if (canPlayCardInOtherRegion(state, power, action.cardId, action.toRegion, r => isGoodTouchRegion(r))) {
+        return true;
+      }
     }
     return false;
   }
@@ -342,6 +390,13 @@ export function isPointlessAction(state: GameState, action: Action, legalActions
       if (canPlayCardInOtherRegion(state, power, action.cardId, action.toRegion, r =>
         (state.regions[r]?.corruptionTokens[power] ?? 0) > 0,
       )) return true;
+      // 2nd tier (e.g. Round 1 before any Gormen corruption exists): prefer a
+      // region where Gormen actually has figures over an empty region.
+      if (ownFigs.length === 0) {
+        if (canPlayCardInOtherRegion(state, power, action.cardId, action.toRegion, r =>
+          followersInRegion(state, r).some(f => (f.controlledBy ?? f.power) === power),
+        )) return true;
+      }
     }
     return false;
   }
@@ -408,10 +463,62 @@ export function isPointlessAction(state: GameState, action: Action, legalActions
       return !hasMagicOrStone;
     }
 
+    // Shimmer (2 PP, magic symbol): blocks 1 enemy cultist per opponent from
+    // placing corruption. Prune when 0 enemy cultists are present unless it
+    // immediately triggers Fractals (reserve warrior) or completes a 2+ magic
+    // symbol DAC alongside own figures.
+    case 'tenzen_shimmer': {
+      if (enemyCultists.length > 0) return false;
+      const hasFractals = state.powers['tenzen']?.upgradesInPlay.includes('tenzen_fractals_up') ?? false;
+      const hasReserveWarrior = hasFractals && (state.powers['tenzen']?.followers.some(
+        f => f.class === 'warrior' && f.regionId === null,
+      ) ?? false);
+      if (hasReserveWarrior) return false;
+      const hasMagicOrStone = region.tokens.includes('chaos_stone') ||
+        region.chaosCards.some(c => c !== null && CHAOS_CARDS.some(def => def.id === c.cardId && def.hasMagicSymbol));
+      return !(ownFigs.length > 0 && hasMagicOrStone);
+    }
+
     // Need own figures present
     case 'xarm_the_red_throne':
-    case 'gormen_vile_consumption':
       return ownFigs.length === 0;
+
+    // Vile Consumption (2 PP): removes all Gormen figures at end of corruption
+    // phase and places 1 corruption per 2 figures removed. Pointless with 0 figs,
+    // or with only 1 fig when Gormen cannot afford to summon a 2nd fig here
+    // (would pay 2 PP to destroy its own figure for 0 corruption).
+    case 'gormen_vile_consumption': {
+      if (ownFigs.length >= 2) return false;
+      if (ownFigs.length === 0) return true;
+      const cardCost = getCardCost(state, power, action.cardId, action.toRegion);
+      const remPP = (state.powers[power]?.powerPoints ?? 0) - cardCost;
+      const changer = region.chaosCards.some(c => c !== null && c.cardId === 'tenzen_changer_of_fate');
+      const stasisTax = changer ? 0 : 2 * region.chaosCards.filter(c => c !== null && c.cardId === 'tenzen_stasis_web').length;
+      return remPP < 1 + stasisTax;
+    }
+
+    // Death's Perfume (3 PP): if Gormen dominates, place 2 corruption here.
+    // Pointless when War Cry blocks corruption, or when Gormen has 0 figures,
+    // 0 remaining PP to summon, and cannot solo-dominate with card cost alone.
+    case 'gormen_deaths_perfume': {
+      const changer = region.chaosCards.some(c => c !== null && c.cardId === 'tenzen_changer_of_fate');
+      if (!changer && region.chaosCards.some(c => c !== null && c.cardId === 'xarm_war_cry')) return true;
+      if (ownFigs.length === 0) {
+        const cardCost = getCardCost(state, power, action.cardId, action.toRegion);
+        const remPP = (state.powers[power]?.powerPoints ?? 0) - cardCost;
+        if (remPP <= 0) {
+          const ratmen = region.tokens.filter(t => t === 'ratmen').length;
+          const resistance = region.baseValue - ratmen;
+          const existingOwnCardDom = region.chaosCards.reduce((sum, c) => {
+            if (!c || c.playedBy !== power) return sum;
+            const def = CHAOS_CARDS.find(d => d.id === c.cardId);
+            return sum + (def?.cost ?? 0);
+          }, 0);
+          if (existingOwnCardDom + 3 <= resistance) return true;
+        }
+      }
+      return false;
+    }
 
     // Need enemy figures present (any class)
     case 'xarm_carnage_trap':

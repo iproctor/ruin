@@ -1982,6 +1982,93 @@ function orderFastForwardSubactions(state: GameState, who: Power, candidates: Ac
       };
       return [...candidates].sort((a, b) => scoreMusk(b) - scoreMusk(a));
     }
+    if (first.cardId === 'tenzen_teleport') {
+      const xarmHeartseekers = state.powers['xarm']?.upgradesInPlay.includes('xarm_heartseekers_up') ?? false;
+      const hasXarmAtk = (r: import('@ruin/engine').RegionId): boolean =>
+        (state.powers['xarm']?.followers ?? []).some(f =>
+          f.regionId === r && !f.tipped && (!f.controlledBy || f.controlledBy === 'xarm') &&
+          (f.class === 'warrior' || f.class === 'incarnation' || (f.class === 'cultist' && xarmHeartseekers)),
+        );
+      const countTenzen = (r: import('@ruin/engine').RegionId): number =>
+        (state.powers['tenzen']?.followers ?? []).filter(f =>
+          f.regionId === r && !f.tipped && (!f.controlledBy || f.controlledBy === 'tenzen'),
+        ).length;
+      const srcHasTenzen = countTenzen(first.regionId) > 0;
+      const srcHasXarm = hasXarmAtk(first.regionId);
+      const scoreTp = (a: Action): number => {
+        const act = a as Extract<Action, { kind: 'card_on_play_choice' }>;
+        const { followerId, toRegion } = (act.choices as { followerId?: string; toRegion?: import('@ruin/engine').RegionId }) ?? {};
+        if (!followerId || !toRegion) return -1e6;
+        const dest = state.regions[toRegion];
+        if (!dest) return -1e6;
+        let fig: import('@ruin/engine').FollowerInstance | undefined;
+        for (const p of state.activePowers) {
+          fig = state.powers[p]?.followers.find(x => x.id === followerId);
+          if (fig) break;
+        }
+        if (!fig) return 0;
+        const ctrl = fig.controlledBy ?? fig.power;
+        const dstTenzen = countTenzen(toRegion);
+        const dstXarm = hasXarmAtk(toRegion);
+        if (ctrl === 'tenzen') {
+          if (dest.ruinationCardIndex !== null) return -40;
+          const stones = dest.tokens.filter(t => t === 'chaos_stone').length;
+          return (srcHasXarm && !dstXarm ? 35 : 0) + stones * 8 + dstTenzen * 4 - (dstXarm ? 25 : 0);
+        }
+        const isAttacker = fig.class === 'warrior' || fig.class === 'incarnation' ||
+          (ctrl === 'xarm' && fig.class === 'cultist' && xarmHeartseekers);
+        if (isAttacker) {
+          // Kick enemy attackers (especially Xarm) away from Tenzen figures into empty/ruined regions.
+          return (srcHasTenzen ? 40 : 10) + (ctrl === 'xarm' ? 12 : 0) - dstTenzen * 25 +
+            (dest.ruinationCardIndex !== null ? 8 : 0);
+        }
+        // Enemy cultist: pull away from high-value regions, avoid feeding Xarm battle DACs.
+        return 10 - (dstXarm ? 25 : 0) + (dest.ruinationCardIndex !== null ? 10 : 0);
+      };
+      return [...candidates].sort((a, b) => scoreTp(b) - scoreTp(a));
+    }
+    if (first.cardId === 'tenzen_fate_shield') {
+      const scoreShield = (a: Action): number => {
+        const act = a as Extract<Action, { kind: 'card_on_play_choice' }>;
+        const fid = (act.choices as { followerId?: string })?.followerId;
+        const f = state.powers['tenzen']?.followers.find(x => x.id === fid);
+        if (!f) return 0;
+        if (f.class === 'incarnation') return 30;
+        if (f.class === 'cultist') return 20;
+        return 10;
+      };
+      return [...candidates].sort((a, b) => scoreShield(b) - scoreShield(a));
+    }
+    if (first.cardId === 'tenzen_the_meddling_of_rats') {
+      const scoreMeddle = (a: Action): number => {
+        const act = a as Extract<Action, { kind: 'card_on_play_choice' }>;
+        const tp = (act.choices as { targetPower?: Power })?.targetPower;
+        if (!tp) return 0;
+        const handLen = state.powers[tp]?.hand.length ?? 0;
+        return handLen * 10 + (tp === 'gormen' || tp === 'xarm' ? 2 : 0);
+      };
+      return [...candidates].sort((a, b) => scoreMeddle(b) - scoreMeddle(a));
+    }
+  }
+
+  if (kind === 'tenzen_apprentice_choice') {
+    const scoreCarry = (a: Action): number => {
+      const act = a as Extract<Action, { kind: 'tenzen_apprentice_choice' }>;
+      const fromReg = state.regions[act.fromRegion];
+      const toReg = state.regions[act.toRegion];
+      if (!fromReg || !toReg) return 0;
+      const fromRuined = fromReg.ruinationCardIndex !== null;
+      const toRuined = toReg.ruinationCardIndex !== null;
+      const fromCorr = Object.values(fromReg.corruptionTokens).reduce((s, v) => s + v, 0);
+      const fromStones = fromReg.tokens.filter(t => t === 'chaos_stone').length;
+      const toCorr = Object.values(toReg.corruptionTokens).reduce((s, v) => s + v, 0);
+      const toStones = toReg.tokens.filter(t => t === 'chaos_stone').length;
+      // Always carry out of ruined regions into non-ruined regions; carry into
+      // active/stone-stacking regions unless leaving a region already at >=6 near-ruin.
+      let wantCarry = !toRuined && (fromRuined || (fromCorr + fromStones < 6) || (toCorr + toStones >= 3));
+      return act.carry === wantCarry ? 10 : 0;
+    };
+    return [...candidates].sort((a, b) => scoreCarry(b) - scoreCarry(a));
   }
 
   if (kind === 'tenzen_discard') {

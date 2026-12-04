@@ -679,4 +679,118 @@ describe('Step 1 MCTS forced-playout descent fix', () => {
     expect(isPointlessAction(sDR, { kind: 'summoning_play_card', power: 'lasha', cardId: 'lasha_debauched_royalty', toRegion: 'norrsund', slotIndex: 0 })).toBe(true);
     expect(isPointlessAction(sDR, { kind: 'summoning_play_card', power: 'lasha', cardId: 'lasha_debauched_royalty', toRegion: 'talvimaa', slotIndex: 0 })).toBe(false);
   });
+
+  test('Tenzen filters: Changer of Fate avoids canceling solo own Stasis Web; Shimmer requires enemy cultist or DAC/Fractals', () => {
+    const sTenzen = makeSummoningState('tenzen');
+    const tCult = sTenzen.powers.tenzen.followers.find(f => f.class === 'cultist')!;
+    const gCult = sTenzen.powers.gormen.followers.find(f => f.class === 'cultist')!;
+
+    // 1. Changer of Fate: pruned in norrsund when only Tenzen's own Stasis Web is there
+    //    and talvimaa has a Chaos Stone; allowed if an enemy persistent card is also in norrsund.
+    const sCh: GameState = {
+      ...sTenzen,
+      regions: {
+        ...sTenzen.regions,
+        norrsund: {
+          ...sTenzen.regions.norrsund,
+          tokens: [],
+          chaosCards: [
+            { cardId: 'tenzen_stasis_web', playedBy: 'tenzen', slotIndex: 0, persistNextRound: false, placedAt: 1 },
+            null,
+          ],
+        },
+        talvimaa: { ...sTenzen.regions.talvimaa, tokens: ['chaos_stone'] },
+      },
+    };
+    expect(isPointlessAction(sCh, { kind: 'summoning_play_card', power: 'tenzen', cardId: 'tenzen_changer_of_fate', toRegion: 'norrsund', slotIndex: 1 })).toBe(true);
+    expect(isPointlessAction(sCh, { kind: 'summoning_play_card', power: 'tenzen', cardId: 'tenzen_changer_of_fate', toRegion: 'talvimaa', slotIndex: 0 })).toBe(false);
+
+    // 2. Shimmer: pruned when 0 enemy cultists and no Chaos Stone / Fractals;
+    //    allowed when an enemy cultist is present OR Tenzen has figure + Chaos Stone.
+    const sShEmpty: GameState = {
+      ...sTenzen,
+      regions: {
+        ...sTenzen.regions,
+        volensk: { ...sTenzen.regions.volensk, tokens: [], chaosCards: [null, null] },
+      },
+    };
+    expect(isPointlessAction(sShEmpty, { kind: 'summoning_play_card', power: 'tenzen', cardId: 'tenzen_shimmer', toRegion: 'volensk', slotIndex: 0 })).toBe(true);
+    const sShEnemy: GameState = {
+      ...sShEmpty,
+      powers: {
+        ...sShEmpty.powers,
+        gormen: { ...sShEmpty.powers.gormen, followers: sShEmpty.powers.gormen.followers.map(f => f.id === gCult.id ? { ...f, regionId: 'volensk' } : f) },
+      },
+    };
+    expect(isPointlessAction(sShEnemy, { kind: 'summoning_play_card', power: 'tenzen', cardId: 'tenzen_shimmer', toRegion: 'volensk', slotIndex: 0 })).toBe(false);
+    const sShDac: GameState = {
+      ...sShEmpty,
+      regions: { ...sShEmpty.regions, volensk: { ...sShEmpty.regions.volensk, tokens: ['chaos_stone'] } },
+      powers: {
+        ...sShEmpty.powers,
+        tenzen: { ...sShEmpty.powers.tenzen, followers: sShEmpty.powers.tenzen.followers.map(f => f.id === tCult.id ? { ...f, regionId: 'volensk' } : f) },
+      },
+    };
+    expect(isPointlessAction(sShDac, { kind: 'summoning_play_card', power: 'tenzen', cardId: 'tenzen_shimmer', toRegion: 'volensk', slotIndex: 0 })).toBe(false);
+  });
+
+  test('Gormen filters: Pestilent Touch prefers Gormen-attacker+def2; Pestilent Aura prefers own figs on R1; Vile Consumption & Deaths Perfume preconditions', () => {
+    const sGormen = makeSummoningState('gormen');
+    const gCult = sGormen.powers.gormen.followers.find(f => f.class === 'cultist')!;
+    const gWar = sGormen.powers.gormen.followers.find(f => f.class === 'warrior')!;
+    const xWar1 = sGormen.powers.xarm.followers.filter(f => f.class === 'warrior')[0]!;
+    const xWar2 = sGormen.powers.xarm.followers.filter(f => f.class === 'warrior')[1]!;
+
+    // 1. Pestilent Touch: prefers talvimaa (Gormen warrior + Xarm def-2 warrior)
+    //    over norrsund (Xarm def-2 warrior, 0 Gormen figures).
+    const sPT: GameState = {
+      ...sGormen,
+      powers: {
+        ...sGormen.powers,
+        gormen: { ...sGormen.powers.gormen, followers: sGormen.powers.gormen.followers.map(f => f.id === gWar.id ? { ...f, regionId: 'talvimaa' } : f) },
+        xarm: {
+          ...sGormen.powers.xarm,
+          followers: sGormen.powers.xarm.followers.map(f =>
+            f.id === xWar1.id ? { ...f, regionId: 'norrsund' } :
+            f.id === xWar2.id ? { ...f, regionId: 'talvimaa' } : f,
+          ),
+        },
+      },
+    };
+    expect(isPointlessAction(sPT, { kind: 'summoning_play_card', power: 'gormen', cardId: 'gormen_pestilent_touch', toRegion: 'norrsund', slotIndex: 0 })).toBe(true);
+    expect(isPointlessAction(sPT, { kind: 'summoning_play_card', power: 'gormen', cardId: 'gormen_pestilent_touch', toRegion: 'talvimaa', slotIndex: 0 })).toBe(false);
+
+    // 2. Pestilent Aura on R1 (0 corruption anywhere): prefers talvimaa (has Gormen figure) over empty norrsund
+    expect(isPointlessAction(sPT, { kind: 'summoning_play_card', power: 'gormen', cardId: 'gormen_pestilent_aura', toRegion: 'norrsund', slotIndex: 0 })).toBe(true);
+    expect(isPointlessAction(sPT, { kind: 'summoning_play_card', power: 'gormen', cardId: 'gormen_pestilent_aura', toRegion: 'talvimaa', slotIndex: 0 })).toBe(false);
+
+    // 3. Vile Consumption: pruned with only 1 Gormen figure and 2 PP (0 remPP -> destroys own fig for 0 corr);
+    //    allowed with 3 PP (can summon 2nd fig) or 2 figs already present.
+    const sVC1: GameState = {
+      ...sGormen,
+      powers: {
+        ...sGormen.powers,
+        gormen: {
+          ...sGormen.powers.gormen,
+          powerPoints: 2,
+          followers: sGormen.powers.gormen.followers.map(f => f.id === gCult.id ? { ...f, regionId: 'volensk' } : f),
+        },
+      },
+    };
+    expect(isPointlessAction(sVC1, { kind: 'summoning_play_card', power: 'gormen', cardId: 'gormen_vile_consumption', toRegion: 'volensk', slotIndex: 0 })).toBe(true);
+    const sVC1Ok: GameState = { ...sVC1, powers: { ...sVC1.powers, gormen: { ...sVC1.powers.gormen, powerPoints: 3 } } };
+    expect(isPointlessAction(sVC1Ok, { kind: 'summoning_play_card', power: 'gormen', cardId: 'gormen_vile_consumption', toRegion: 'volensk', slotIndex: 0 })).toBe(false);
+
+    // 4. Death's Perfume: pruned under War Cry, or when 0 own figs + 3 PP (0 remPP) in resistance >= 3 region
+    const sDP: GameState = {
+      ...sGormen,
+      powers: { ...sGormen.powers, gormen: { ...sGormen.powers.gormen, powerPoints: 3 } },
+    };
+    expect(isPointlessAction(sDP, { kind: 'summoning_play_card', power: 'gormen', cardId: 'gormen_deaths_perfume', toRegion: 'mittelreich', slotIndex: 0 })).toBe(true);
+    const sDPWithFig: GameState = {
+      ...sDP,
+      powers: { ...sDP.powers, gormen: { ...sDP.powers.gormen, followers: sDP.powers.gormen.followers.map(f => f.id === gCult.id ? { ...f, regionId: 'mittelreich' } : f) } },
+    };
+    expect(isPointlessAction(sDPWithFig, { kind: 'summoning_play_card', power: 'gormen', cardId: 'gormen_deaths_perfume', toRegion: 'mittelreich', slotIndex: 0 })).toBe(false);
+  });
 });
