@@ -862,5 +862,12 @@ describe('Step 1 MCTS forced-playout descent fix', () => {
       },
     };
     expect(isPointlessAction(sDR, { kind: 'summoning_play_card', power: 'lasha', cardId: 'lasha_debauched_royalty', toRegion: 'almerida', slotIndex: 0 })).toBe(true);
+
+    // 5. Hidden Influence: never pull the sole Noble out of a region where Lasha has active Sweet Lies
+    expect(isPointlessAction(sSL2, { kind: 'summoning_play_card', power: 'lasha', cardId: 'lasha_hidden_influence', toRegion: 'the_barrens', slotIndex: 1 })).toBe(true);
+    expect(isPointlessAction(sSL2, {
+      kind: 'card_on_play_choice', power: 'lasha', cardId: 'lasha_hidden_influence',
+      regionId: 'the_barrens', choices: { token: 'noble', fromRegion: 'the_barrens', toRegion: 'pelascos' },
+    })).toBe(true);
   });
 });

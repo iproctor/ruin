@@ -155,6 +155,11 @@ export function isPointlessAction(state: GameState, action: Action, legalActions
     if ((token === 'noble' || token === 'hero') && reg && toRegion) {
       const nobleHeroCount = reg.tokens.filter(t => t === 'noble' || t === 'hero').length;
       if (nobleHeroCount === 1 && !isWarCry(action.regionId)) {
+        // Never pull the sole Noble/Hero out of a region where Lasha has active Sweet Lies
+        // (would self-sabotage +2 domination just played there).
+        const changerHere = reg.chaosCards.some(c => c !== null && c.cardId === 'tenzen_changer_of_fate');
+        const hasSweetLiesHere = !changerHere && reg.chaosCards.some(c => c !== null && c.cardId === 'lasha_sweet_lies');
+        if (hasSweetLiesHere && token === 'noble') return true;
         const srcCorr = countCorrFigs(action.regionId);
         if (srcCorr >= 1) {
           const dest = state.regions[toRegion];
@@ -793,6 +798,13 @@ export function isPointlessAction(state: GameState, action: Action, legalActions
         return true;
       }
       if (hasHero) return false; // moving a Hero onto enemies is always potentially useful
+      // Don't spend 1 PP on Hidden Influence in a sole-Noble region where Lasha already
+      // played active Sweet Lies (moving the sole Noble destroys Sweet Lies' +2 dom).
+      const nhCount = region.tokens.filter(t => t === 'noble' || t === 'hero').length;
+      const changerHere = region.chaosCards.some(c => c !== null && c.cardId === 'tenzen_changer_of_fate');
+      if (nhCount === 1 && !changerHere && region.chaosCards.some(c => c !== null && c.cardId === 'lasha_sweet_lies')) {
+        return true;
+      }
       const cardCost = getCardCost(state, power, action.cardId, action.toRegion);
       const remPP = (state.powers[power]?.powerPoints ?? 0) - cardCost;
       const lashaOccupied = new Set<RegionId>();
