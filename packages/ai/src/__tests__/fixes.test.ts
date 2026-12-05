@@ -905,5 +905,40 @@ describe('Step 1 MCTS forced-playout descent fix', () => {
     };
     expect(isPointlessAction(sSLEmpty, { kind: 'summoning_play_card', power: 'lasha', cardId: 'lasha_sweet_lies', toRegion: 'almerida', slotIndex: 0 })).toBe(true);
     expect(isPointlessAction(sSLEmpty, { kind: 'summoning_play_card', power: 'lasha', cardId: 'lasha_sweet_lies', toRegion: 'the_barrens', slotIndex: 0 })).toBe(false);
+
+    // 9. Tenzen Changer of Fate: pruned in cold empty region (0 own figs, no enemy persistent,
+    //    no stone/magic, no Fractals) while Tenzen can summon, but allowed when canceling an
+    //    enemy persistent card, pairing with a Chaos Stone, or at 0 PP.
+    const sT = makeSummoningState('tenzen');
+    const sTCold: GameState = {
+      ...sT,
+      regions: {
+        ...sT.regions,
+        almerida: { ...sT.regions.almerida, tokens: [], chaosCards: [null, null] },
+      },
+      powers: { ...sT.powers, tenzen: { ...sT.powers.tenzen, powerPoints: 6 } },
+    };
+    expect(isPointlessAction(sTCold, { kind: 'summoning_play_card', power: 'tenzen', cardId: 'tenzen_changer_of_fate', toRegion: 'almerida', slotIndex: 0 })).toBe(true);
+    const sTStone: GameState = {
+      ...sTCold,
+      regions: { ...sTCold.regions, almerida: { ...sTCold.regions.almerida, tokens: ['chaos_stone'] } },
+    };
+    expect(isPointlessAction(sTStone, { kind: 'summoning_play_card', power: 'tenzen', cardId: 'tenzen_changer_of_fate', toRegion: 'almerida', slotIndex: 0 })).toBe(false);
+    const sTEnemyPers: GameState = {
+      ...sTCold,
+      regions: {
+        ...sTCold.regions,
+        almerida: {
+          ...sTCold.regions.almerida,
+          chaosCards: [{ cardId: 'xarm_war_cry', playedBy: 'xarm', slotIndex: 0, persistNextRound: false, placedAt: 1 }, null],
+        },
+      },
+    };
+    expect(isPointlessAction(sTEnemyPers, { kind: 'summoning_play_card', power: 'tenzen', cardId: 'tenzen_changer_of_fate', toRegion: 'almerida', slotIndex: 1 })).toBe(false);
+    const sTZeroPP: GameState = {
+      ...sTCold,
+      powers: { ...sTCold.powers, tenzen: { ...sTCold.powers.tenzen, powerPoints: 0 } },
+    };
+    expect(isPointlessAction(sTZeroPP, { kind: 'summoning_play_card', power: 'tenzen', cardId: 'tenzen_changer_of_fate', toRegion: 'almerida', slotIndex: 0 })).toBe(false);
   });
 });

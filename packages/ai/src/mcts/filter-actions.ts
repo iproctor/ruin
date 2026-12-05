@@ -295,6 +295,28 @@ export function isPointlessAction(state: GameState, action: Action, legalActions
         return hasEnemyPers || rg.tokens.includes('chaos_stone');
       })) return true;
     }
+    // 2) While Tenzen can still summon figures this round, don't blind-fire
+    //    Changer of Fate into a cold empty region (0 own figures, no enemy
+    //    persistent card to cancel, no Chaos Stone / magic symbol to pair for
+    //    DAC, and no Fractals upgrade + reserve warrior). Summon first, or
+    //    cycle for 0 PP once summoning is done.
+    if (ownFigs.length === 0 && !enemyPersistent) {
+      const hasMagicOrStone = region.tokens.includes('chaos_stone') ||
+        region.chaosCards.some(c => c !== null && CHAOS_CARDS.some(def => def.id === c.cardId && def.hasMagicSymbol));
+      const hasFractals = state.powers['tenzen']?.upgradesInPlay.includes('tenzen_fractals_up') ?? false;
+      const hasReserveWarrior = hasFractals && (state.powers['tenzen']?.followers.some(
+        f => f.class === 'warrior' && f.regionId === null,
+      ) ?? false);
+      if (!hasMagicOrStone && !hasReserveWarrior) {
+        const canStillSummon = legalActions
+          ? legalActions.some(a => a.kind === 'summoning_summon_figure')
+          : (state.powers[power]?.powerPoints ?? 0) > 0 &&
+            (state.powers[power]?.followers.some(
+              f => f.regionId === null && (f.class === 'cultist' || (state.powers[power]?.powerPoints ?? 0) >= 2),
+            ) ?? false);
+        if (canStillSummon) return true;
+      }
+    }
     return false;
   }
   if (action.cardId === 'tenzen_fate_shield') {
