@@ -1032,9 +1032,15 @@ elif power == 'lasha' and (delta < -0.05 or (delta < -catastrophic_revert_thr an
     verdict = 'REVERT'
 elif power == 'lasha' and ((delta < -revert_thr and delta_dial < -0.08) or (delta < -0.015 and delta_dial < -0.15)):
     verdict = 'SOFT_REVERT'
-elif power not in ('xarm', 'lasha') and delta < -catastrophic_revert_thr and delta_vp < -revert_vp_thr:
+elif power not in ('xarm', 'lasha') and (
+    delta < -catastrophic_revert_thr
+    or (delta < -0.05 and delta_vp <= 0.0)
+):
     verdict = 'REVERT'
-elif power not in ('xarm', 'lasha') and delta < -revert_thr and delta_vp < -revert_vp_thr:
+elif power not in ('xarm', 'lasha') and (
+    (delta < -revert_thr and delta_vp < -revert_vp_thr)
+    or (delta < -0.04 and delta_vp < 0.5)
+):
     verdict = 'SOFT_REVERT'
 else:
     verdict = 'HOLD'
