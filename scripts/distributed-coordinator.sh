@@ -230,9 +230,11 @@ ALL_POWERS=(xarm gormen tenzen lasha)
 REF_DIR="$DATA_DIR/ref"
 
 # Auto-anneal collection-only xarm suppression λ from baseline xarm win rate.
-# H2H stays 100% unshaped (λ=0); collection shaping teaches g/t/l defensive
-# anti-Xarm policy lines (retreating snacks, denying solo battle DACs) when
-# Xarm dominates >30%, and smoothly anneals back to 0 as Xarm approaches 30%.
+# H2H stays 100% unshaped (λ=0); because xarm's rank value head has ~1.85x the
+# std-dev of g/t/l's progress heads (σ≈0.24 vs 0.13), keeping λ gentle (slope 1.0,
+# cap 0.12) teaches anti-Xarm lines without collapsing self-play Xarm to ~21% /
+# inflating self-play Gormen to ~43% (which widens the collect↔H2H gap and
+# hijacks Lasha's dial search).
 compute_xarm_lambda() {
   local bl="$DATA_DIR/ref_baseline.json"
   if [ ! -f "$bl" ]; then
@@ -244,7 +246,7 @@ compute_xarm_lambda() {
 import json, sys
 d = json.load(open(sys.argv[1]))
 xw = float(d.get("win_rates", {}).get("xarm", 0.25))
-lam = max(0.0, min(0.35, (xw - 0.30) * 2.5))
+lam = max(0.0, min(0.12, (xw - 0.30) * 1.0))
 print(f"{lam:.4f}")
 ' "$bl" 2>/dev/null || echo "0.0000")
   if [ -n "$new_l" ] && [ "$new_l" != "$XARM_SUPPRESSION_LAMBDA" ]; then
