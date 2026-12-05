@@ -3,6 +3,21 @@ import type { GameState, Action } from '@ruin/engine';
 const BASE = '/api';
 const TOKEN_KEY = 'ruin_token';
 
+const unauthorizedListeners = new Set<() => void>();
+
+export function onUnauthorized(listener: () => void): () => void {
+  unauthorizedListeners.add(listener);
+  return () => {
+    unauthorizedListeners.delete(listener);
+  };
+}
+
+function notifyUnauthorized(): void {
+  for (const listener of unauthorizedListeners) {
+    listener();
+  }
+}
+
 function getToken(): string | null {
   return localStorage.getItem(TOKEN_KEY);
 }
@@ -42,6 +57,10 @@ async function request<T>(
       if (body.code) code = body.code;
     } catch {
       // ignore parse error
+    }
+    if (res.status === 401 && !path.startsWith('/auth/')) {
+      localStorage.removeItem(TOKEN_KEY);
+      notifyUnauthorized();
     }
     throw new ApiError(msg, res.status, code);
   }
