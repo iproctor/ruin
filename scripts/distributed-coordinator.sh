@@ -654,7 +654,11 @@ print(len(ls[0]['W'][0]) if ls else 0)" "$WARM_SRC" 2>/dev/null)
   H2H_REVERT_CATASTROPHIC_DELTA=${H2H_REVERT_CATASTROPHIC_DELTA:-0.08}
   H2H_REVERT_DELTA_VP_OTHER=${H2H_REVERT_DELTA_VP_OTHER:-1.0}
   H2H_SOFT_REVERT_STREAK_TO_HARD=${H2H_SOFT_REVERT_STREAK_TO_HARD:-2}
-  H2H_PROMOTE_DELTA_WIN_OTHER=${H2H_PROMOTE_DELTA_WIN_OTHER:-0.04}
+  # Once gormen/tenzen saturate near the 50-VP victory cap (~47-51 VP), further
+  # gains show up in conversion/denial win rate rather than +1.0 raw VP. +2.5pp
+  # (~0.65-0.75 sigma at 288g) aligns their z-score bar with xarm/lasha (+2.0pp)
+  # instead of starving them at +4.0pp (~1.2 sigma).
+  H2H_PROMOTE_DELTA_WIN_OTHER=${H2H_PROMOTE_DELTA_WIN_OTHER:-0.025}
   H2H_PROMOTE_DELTA_VP=${H2H_PROMOTE_DELTA_VP:-1.0}
   # Verdict floor: below this many games no promote/revert fires (and no
   # baseline is written) — a stalled cluster must not revert a good candidate
@@ -858,7 +862,7 @@ if g >= min_games:
         cvs = math.sqrt(max(0.0, vp_sq/g - cvp*cvp))
         dvp = cvp - bvp
         ci_v = z * math.sqrt(cvs*cvs/g + bvs*bvs/bg)
-        promote_thr = p_xarm if power == 'xarm' else p_win_other
+        promote_thr = p_xarm if power in ('xarm', 'lasha') else p_win_other
         # Clear promote on either channel ends the bench regardless of the
         # other thresholds (verdict python checks promote first too).
         clear_promote = (dwin - ci_w >= promote_thr) or (power != 'xarm' and dvp - ci_v >= p_vp)
