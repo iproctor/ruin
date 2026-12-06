@@ -1034,9 +1034,14 @@ elif promote:
     verdict = 'PROMOTE'
 elif power == 'xarm' and delta < -revert_thr:
     verdict = 'REVERT'
-elif power == 'lasha' and (delta < -0.05 or (delta < -catastrophic_revert_thr and delta_dial < -0.15)):
+elif power == 'lasha' and delta < -0.05:
     verdict = 'REVERT'
-elif power == 'lasha' and ((delta < -revert_thr and delta_dial < -0.08) or (delta < -0.015 and delta_dial < -0.15)):
+elif power == 'lasha' and (
+    (delta < -revert_thr and delta_dial < -0.08)
+    or (delta < -0.015 and delta_dial < -0.15)
+    or (delta < -0.025 and delta_vp < -0.5)
+    or (delta < -0.03 and delta_dial <= 0.05)
+):
     verdict = 'SOFT_REVERT'
 elif power not in ('xarm', 'lasha') and (
     delta < -catastrophic_revert_thr
