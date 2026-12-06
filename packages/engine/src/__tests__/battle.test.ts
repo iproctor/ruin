@@ -381,15 +381,15 @@ describe('Euphoric Haze (no dice)', () => {
   });
 });
 
-// ─── War Zone: no battles in event regions ────────────────────────────────────
+// ─── Electors Sue for Peace: no battles in event regions ────────────────────────────────────
 
-describe('War Zone (no battle if event token)', () => {
+describe('Electors Sue for Peace (no battle if event token)', () => {
   test('figures present but event token → no battle', () => {
     let s = makeState({ phase: 'battle', pendingAction: null });
     s = placeFollower(s, 'xarm', 'warrior', 'norrsund');
     s = placeFollower(s, 'gormen', 'cultist', 'norrsund');
     s = addToken(s, 'norrsund', 'event');
-    s = setWorldCard(s, 'mittelreich_diplomacy');
+    s = setWorldCard(s, 'electors_sue_for_peace');
     const { log } = autoResolveBattle(resolveBattlePhase(s));
     const norrsundBattleLogs = log.entries.filter(l => l.startsWith('norrsund:'));
     expect(norrsundBattleLogs).toHaveLength(0);
@@ -430,13 +430,13 @@ describe('War Zone (no battle if event token)', () => {
     expect(dice.length).toBe(2);
   });
 
-  test('event token + great_exorcism does not suppress battle (only mittelreich_diplomacy does)', () => {
+  test('event token + high_mage_aids_mittelreich does not suppress battle (only electors_sue_for_peace does)', () => {
     let s = makeState({ phase: 'battle', pendingAction: null, rngSeed: 42 });
     s = withUpgrade(s, 'xarm', 'xarm_heartseekers_up');
     s = placeFollower(s, 'xarm', 'cultist', 'mittelreich');
     s = placeFollower(s, 'gormen', 'cultist', 'mittelreich');
     s = addToken(s, 'mittelreich', 'event');
-    s = setWorldCard(s, 'great_exorcism');
+    s = setWorldCard(s, 'high_mage_aids_mittelreich');
     const { log } = autoResolveBattle(resolveBattlePhase(s));
     expect(log.entries.some(l => l.includes('Mittelreich: Xarm rolls'))).toBe(true);
   });
@@ -1103,12 +1103,12 @@ describe('Lasha Rapture: release timing', () => {
   });
 });
 
-// ─── Armistice: remove figures from event regions post-battle ────────────────
+// ─── Dark Elf Corsairs: remove figures from event regions post-battle ────────────────
 
-describe('Armistice (remove 1 figure per event region post-battle)', () => {
+describe('Dark Elf Corsairs (remove 1 figure per event region post-battle)', () => {
   test('each player chooses 1 figure to remove from event region after battle', () => {
     let s = makeState({ phase: 'battle', pendingAction: null });
-    s = setWorldCard(s, 'eastern_armistice');
+    s = setWorldCard(s, 'dark_elf_corsairs');
     s = addToken(s, 'norrsund', 'event');
     s = placeFollower(s, 'xarm', 'cultist', 'norrsund');
     s = placeFollower(s, 'xarm', 'cultist', 'norrsund');
@@ -1119,13 +1119,13 @@ describe('Armistice (remove 1 figure per event region post-battle)', () => {
     const first = resolveBattlePhase(s).state;
     expect(first.pendingAction?.actionKind).toBe('world_card_effect');
     expect(first.pendingAction?.waitingFor).toBe('xarm');
-    expect(first.pendingAction?.context.cardId).toBe('eastern_armistice');
+    expect(first.pendingAction?.context.cardId).toBe('dark_elf_corsairs');
     expect(first.pendingAction?.context.regionId).toBe('norrsund');
 
     const second = applyActionForPreview(first, {
       kind: 'world_card_effect',
       power: 'xarm',
-      cardId: 'eastern_armistice',
+      cardId: 'dark_elf_corsairs',
       choices: { followerId: xarmTarget },
     }).state;
     expect(second.pendingAction?.waitingFor).toBe('gormen');
@@ -1135,10 +1135,10 @@ describe('Armistice (remove 1 figure per event region post-battle)', () => {
     const { state, log } = applyActionForPreview(second, {
       kind: 'world_card_effect',
       power: 'gormen',
-      cardId: 'eastern_armistice',
+      cardId: 'dark_elf_corsairs',
       choices: { followerId: gormenTarget },
     });
-    expect(log.entries.some(l => l.includes('Armistice'))).toBe(true);
+    expect(log.entries.some(l => l.includes('Dark Elf Corsairs'))).toBe(true);
     expect(state.phase).toBe('corruption');
     expect(state.pendingAction).toBeNull();
     expect(followersInRegion(state, 'norrsund').some(f => f.id === gormenTarget)).toBe(false);

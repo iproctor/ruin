@@ -435,8 +435,8 @@ function resolveRegion(
     regionFigures.some(f => (f.controlledBy ?? f.power) === p)
   );
 
-  // War Zone: no battles if event token in region
-  if (isWorldCardActive(s, 'mittelreich_diplomacy') && region.tokens.includes('event')) {
+  // Electors Sue for Peace: no battles if event token in region
+  if (isWorldCardActive(s, 'electors_sue_for_peace') && region.tokens.includes('event')) {
     return { state: s, log };
   }
 
@@ -707,7 +707,7 @@ function runNormalBattle(
     return runPostNormal(s, regionId, log);
   }
 
-  const chokepoint = isWorldCardActive(s, 'the_chokepoint') && s.regions[regionId]!.tokens.includes('event');
+  const chokepoint = isWorldCardActive(s, 'orcs_invade') && s.regions[regionId]!.tokens.includes('event');
   const activePowers = s.activePowers;
   const normalFigs = followersInRegion(s, regionId);
   const powersPresent = activePowers.filter(p =>
@@ -806,7 +806,7 @@ function runUndyingFury(
 ): { state: GameState; log: GameLog } {
   let s = state;
   const changerOfFateActive = regionCardActive(s, regionId, 'tenzen_changer_of_fate');
-  const chokepoint = isWorldCardActive(s, 'the_chokepoint') && s.regions[regionId]!.tokens.includes('event');
+  const chokepoint = isWorldCardActive(s, 'orcs_invade') && s.regions[regionId]!.tokens.includes('event');
   const activePowers = s.activePowers;
 
   for (let i = startPowerIndex; i < activePowers.length; i++) {
@@ -1102,15 +1102,15 @@ function finalizeBattle(
   state: GameState,
   log: GameLog,
 ): { state: GameState; log: GameLog } {
-  // Armistice end-of-battle: each player removes 1 figure per event-token region
-  if (isWorldCardActive(state, 'eastern_armistice')) {
-    return pauseForEasternArmisticeRemoval(state, easternArmisticeRemovals(state), log);
+  // Dark Elf Corsairs end-of-battle: each player removes 1 figure per event-token region
+  if (isWorldCardActive(state, 'dark_elf_corsairs')) {
+    return pauseForDarkElfCorsairsRemoval(state, darkElfCorsairsRemovals(state), log);
   }
 
-  return finalizeBattleAfterArmistice(state, log);
+  return finalizeBattleAfterDarkElfCorsairs(state, log);
 }
 
-function finalizeBattleAfterArmistice(
+function finalizeBattleAfterDarkElfCorsairs(
   state: GameState,
   log: GameLog,
 ): { state: GameState; log: GameLog } {
@@ -1141,13 +1141,13 @@ function finalizeBattleAfterArmistice(
   return { state: s, log };
 }
 
-interface EasternArmisticeRemoval {
+interface DarkElfCorsairsRemoval {
   power: Power;
   regionId: RegionId;
 }
 
-function easternArmisticeRemovals(state: GameState): EasternArmisticeRemoval[] {
-  const removals: EasternArmisticeRemoval[] = [];
+function darkElfCorsairsRemovals(state: GameState): DarkElfCorsairsRemoval[] {
+  const removals: DarkElfCorsairsRemoval[] = [];
   for (const regionId of REGION_ORDER) {
     if (!state.regions[regionId]!.tokens.includes('event')) continue;
     for (const power of state.activePowers) {
@@ -1159,16 +1159,16 @@ function easternArmisticeRemovals(state: GameState): EasternArmisticeRemoval[] {
   return removals;
 }
 
-function pauseForEasternArmisticeRemoval(
+function pauseForDarkElfCorsairsRemoval(
   state: GameState,
-  removals: EasternArmisticeRemoval[],
+  removals: DarkElfCorsairsRemoval[],
   log: GameLog,
 ): { state: GameState; log: GameLog } {
   const [next, ...remaining] = removals;
-  if (!next) return finalizeBattleAfterArmistice(state, log);
+  if (!next) return finalizeBattleAfterDarkElfCorsairs(state, log);
 
   const context = {
-    cardId: 'eastern_armistice',
+    cardId: 'dark_elf_corsairs',
     regionId: next.regionId,
     remainingRemovals: remaining,
   };
@@ -1185,28 +1185,28 @@ function pauseForEasternArmisticeRemoval(
     power: next.power,
     actionKind: 'world_card_effect',
     context,
-    description: `${next.power} must remove a figure in ${next.regionId} for Eastern Armistice.`,
+    description: `${next.power} must remove a figure in ${next.regionId} for Dark Elf Corsairs.`,
   });
   return { state: s, log };
 }
 
-export function applyEasternArmisticeChoice(
+export function applyDarkElfCorsairsChoice(
   state: GameState,
   action: WorldCardEffectAction,
 ): { state: GameState; log: GameLog } {
   const log = new GameLog();
   const ctx = state.pendingAction?.context ?? {};
-  if (action.cardId !== 'eastern_armistice' || ctx['cardId'] !== 'eastern_armistice') {
+  if (action.cardId !== 'dark_elf_corsairs' || ctx['cardId'] !== 'dark_elf_corsairs') {
     return { state: { ...state, pendingAction: null }, log };
   }
   if (state.pendingAction?.waitingFor !== action.power) {
-    throw new Error(`Eastern Armistice choice from ${action.power} but waiting for ${state.pendingAction?.waitingFor}`);
+    throw new Error(`Dark Elf Corsairs choice from ${action.power} but waiting for ${state.pendingAction?.waitingFor}`);
   }
 
   const regionId = ctx['regionId'] as RegionId | undefined;
   const followerId = action.choices['followerId'];
-  if (!regionId || !state.regions[regionId]) throw new Error('Eastern Armistice requires a valid regionId');
-  if (typeof followerId !== 'string') throw new Error('Eastern Armistice requires choices.followerId');
+  if (!regionId || !state.regions[regionId]) throw new Error('Dark Elf Corsairs requires a valid regionId');
+  if (typeof followerId !== 'string') throw new Error('Dark Elf Corsairs requires choices.followerId');
 
   const figure = followersInRegion(state, regionId, action.power).find(f => f.id === followerId);
   if (!figure) throw new Error(`${action.power} cannot remove ${followerId} from ${regionId}`);
@@ -1214,16 +1214,16 @@ export function applyEasternArmisticeChoice(
   let s: GameState = { ...state, pendingAction: null };
   s = log.apply(s, {
     type: 'world_card_effect',
-    subtype: 'eastern_armistice',
+    subtype: 'dark_elf_corsairs',
     power: action.power,
     regionId,
     followerClass: figure.class,
     followerId,
   });
 
-  const remaining = ((ctx['remainingRemovals'] as EasternArmisticeRemoval[] | undefined) ?? [])
+  const remaining = ((ctx['remainingRemovals'] as DarkElfCorsairsRemoval[] | undefined) ?? [])
     .filter(removal => followersInRegion(s, removal.regionId, removal.power).length > 0);
-  return pauseForEasternArmisticeRemoval(s, remaining, log);
+  return pauseForDarkElfCorsairsRemoval(s, remaining, log);
 }
 
 // ─── Attack value calculation ─────────────────────────────────────────────────

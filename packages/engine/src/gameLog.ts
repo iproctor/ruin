@@ -244,32 +244,32 @@ function renderCardEffect(event: Extract<GameEvent, { type: 'card_effect' }>): s
 
 function renderWorldCardEffect(event: Extract<GameEvent, { type: 'world_card_effect' }>): string {
   switch (event.subtype) {
-    case 'normagne_heir_discard':
-      return `${WORLD_CARD_BY_ID['normagne_heir']!.name}: ${P(event.power)} discards a card.`;
-    case 'northern_heir':
-      return `${WORLD_CARD_BY_ID['northern_heir']!.name}: ${P(event.power)} places a Hero in ${R(event.regionId)}.`;
-    case 'diplomatic_envoy':
-      return `${WORLD_CARD_BY_ID['diplomatic_envoy']!.name}: ${P(event.power)} removes a Hero from ${R(event.regionId)}.`;
-    case 'chaos_countermeasures':
-      return `${WORLD_CARD_BY_ID['chaos_countermeasures']!.name}: ${P(event.power)} places a Ratmen in ${R(event.regionId)}.`;
+    case 'normagne_knights_discard':
+      return `${WORLD_CARD_BY_ID['normagne_knights']!.name}: ${P(event.power)} discards a card.`;
+    case 'dwarf_trollslayers':
+      return `${WORLD_CARD_BY_ID['dwarf_trollslayers']!.name}: ${P(event.power)} places a Hero in ${R(event.regionId)}.`;
+    case 'road_wardens':
+      return `${WORLD_CARD_BY_ID['road_wardens']!.name}: ${P(event.power)} removes a Hero from ${R(event.regionId)}.`;
+    case 'ratmen_scavengers':
+      return `${WORLD_CARD_BY_ID['ratmen_scavengers']!.name}: ${P(event.power)} places a Ratmen in ${R(event.regionId)}.`;
     case 'great_exorcism_figures':
-      return `${WORLD_CARD_BY_ID['great_exorcism']!.name}: all Cultists removed from ${R(event.regionId)}.`;
+      return `${WORLD_CARD_BY_ID['high_mage_aids_mittelreich']!.name}: all Cultists removed from ${R(event.regionId)}.`;
     case 'great_exorcism_events':
-      return `${WORLD_CARD_BY_ID['great_exorcism']!.name}: ${event.eventsMoved} Event token(s) moved to ${R(event.regionId)}.`;
-    case 'central_overpopulation':
-      return `${WORLD_CARD_BY_ID['central_overpopulation']!.name}: Peasant removed from ${R(event.regionId)}.`;
-    case 'cleansing_wave':
-      return `${WORLD_CARD_BY_ID['cleansing_wave']!.name}: all corruption removed from ${R(event.regionId)}.`;
-    case 'noble_scrutiny':
-      return `${WORLD_CARD_BY_ID['noble_scrutiny']!.name}: ${P(event.power)} removes 1 corruption from ${R(event.regionId)}.`;
-    case 'eastern_armistice':
-      return `${WORLD_CARD_BY_ID['eastern_armistice']!.name}: ${P(event.power)} removes ${F(event.power, event.followerClass)}.`;
-    case 'peasant_harvest':
-      return `${P(event.power)} scores ${event.vp} VP from ${WORLD_CARD_BY_ID['peasant_harvest']!.name} (${event.claimed} Peasants).`;
-    case 'accelerating_doom':
-      return `${WORLD_CARD_BY_ID['accelerating_doom']!.name}: drawing another World card.`;
+      return `${WORLD_CARD_BY_ID['high_mage_aids_mittelreich']!.name}: ${event.eventsMoved} Event token(s) moved to ${R(event.regionId)}.`;
+    case 'norse_reavers':
+      return `${WORLD_CARD_BY_ID['norse_reavers']!.name}: Peasant removed from ${R(event.regionId)}.`;
+    case 'the_grail_is_found':
+      return `${WORLD_CARD_BY_ID['the_grail_is_found']!.name}: all corruption removed from ${R(event.regionId)}.`;
+    case 'witch_hunters':
+      return `${WORLD_CARD_BY_ID['witch_hunters']!.name}: ${P(event.power)} removes 1 corruption from ${R(event.regionId)}.`;
+    case 'dark_elf_corsairs':
+      return `${WORLD_CARD_BY_ID['dark_elf_corsairs']!.name}: ${P(event.power)} removes ${F(event.power, event.followerClass)}.`;
+    case 'plunged_into_chaos':
+      return `${P(event.power)} scores ${event.vp} VP from ${WORLD_CARD_BY_ID['plunged_into_chaos']!.name} (${event.claimed} Peasants).`;
+    case 'the_kaisers_decree':
+      return `${WORLD_CARD_BY_ID['the_kaisers_decree']!.name}: drawing another World card.`;
     case 'forward_scouts_empty':
-      return `${WORLD_CARD_BY_ID['forward_scouts']!.name}: no Chaos Stones on board.`;
+      return `${WORLD_CARD_BY_ID['up_from_the_undercity']!.name}: no Chaos Stones on board.`;
   }
 }
 

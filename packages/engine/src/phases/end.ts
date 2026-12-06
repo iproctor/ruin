@@ -330,48 +330,48 @@ function applyWorldCardPersistentEffect(
   const lowest = lowestThreatPower(s);
 
   switch (cardId) {
-    case 'normagne_heir': {
+    case 'normagne_knights': {
       // Each player with 1+ figures on Normagne discards a chaos card
-      return pauseForNormagneHeirDiscard(s, slotIndex, eligibleNormagneHeirPowers(s), log);
+      return pauseForNormagneKnightsDiscard(s, slotIndex, eligibleNormagneKnightsPowers(s), log);
     }
 
-    case 'northern_heir': {
+    case 'dwarf_trollslayers': {
       // Lowest threat player places a Hero on a non-ruined region already containing a Hero
       const heroRegions = REGION_ORDER.filter(r =>
         !isRuined(s.regions[r]!) && s.regions[r]!.tokens.includes('hero')
       );
       if (heroRegions.length > 0 && s.tokenSupply['hero'] > 0) {
         const target = heroRegions[0]!;
-        s = log.apply(s, { type: 'world_card_effect', subtype: 'northern_heir', power: lowest, regionId: target });
+        s = log.apply(s, { type: 'world_card_effect', subtype: 'dwarf_trollslayers', power: lowest, regionId: target });
       }
       break;
     }
 
-    case 'diplomatic_envoy': {
+    case 'road_wardens': {
       // Lowest threat removes 1 Hero token
       const heroRegions = REGION_ORDER.filter(r =>
         s.regions[r]!.tokens.includes('hero')
       );
       if (heroRegions.length > 0) {
         const target = heroRegions[0]!;
-        s = log.apply(s, { type: 'world_card_effect', subtype: 'diplomatic_envoy', power: lowest, regionId: target });
+        s = log.apply(s, { type: 'world_card_effect', subtype: 'road_wardens', power: lowest, regionId: target });
       }
       break;
     }
 
-    case 'chaos_countermeasures': {
+    case 'ratmen_scavengers': {
       // Lowest threat places a Ratmen on any non-ruined region with 1+ Chaos Stone
       const eligible = REGION_ORDER.filter(r =>
         !isRuined(s.regions[r]!) && s.regions[r]!.tokens.includes('chaos_stone')
       );
       if (eligible.length > 0 && s.tokenSupply['ratmen'] > 0) {
         const target = eligible[0]!;
-        s = log.apply(s, { type: 'world_card_effect', subtype: 'chaos_countermeasures', power: lowest, regionId: target });
+        s = log.apply(s, { type: 'world_card_effect', subtype: 'ratmen_scavengers', power: lowest, regionId: target });
       }
       break;
     }
 
-    case 'great_exorcism': {
+    case 'high_mage_aids_mittelreich': {
       // Remove all Cultists from regions with Event tokens;
       // then move all Event tokens to non-ruined region with most corruption
       const eventRegions = REGION_ORDER.filter(r =>
@@ -413,27 +413,27 @@ function applyWorldCardPersistentEffect(
       break;
     }
 
-    case 'central_overpopulation': {
+    case 'norse_reavers': {
       // Remove 1 Peasant from each region with an Event token
       for (const regionId of REGION_ORDER) {
         const region = s.regions[regionId]!;
         if (!region.tokens.includes('event') || !region.tokens.includes('peasant')) continue;
         s = log.apply(s, { type: 'token_removed', regionId, tokenType: 'peasant' });
-        log.emit({ type: 'world_card_effect', subtype: 'central_overpopulation', regionId });
+        log.emit({ type: 'world_card_effect', subtype: 'norse_reavers', regionId });
       }
       break;
     }
 
-    case 'cleansing_wave': {
+    case 'the_grail_is_found': {
       // Remove all corruption tokens from each region with an Event token
       for (const regionId of REGION_ORDER) {
         if (!s.regions[regionId]!.tokens.includes('event')) continue;
-        s = log.apply(s, { type: 'world_card_effect', subtype: 'cleansing_wave', regionId });
+        s = log.apply(s, { type: 'world_card_effect', subtype: 'the_grail_is_found', regionId });
       }
       break;
     }
 
-    case 'noble_scrutiny': {
+    case 'witch_hunters': {
       // In each region with a Hero token, player with greatest Threat removes 1 of their corruption tokens
       for (const regionId of REGION_ORDER) {
         if (!s.regions[regionId]!.tokens.includes('hero')) continue;
@@ -442,12 +442,12 @@ function applyWorldCardPersistentEffect(
           .sort((a, b) => s.powers[b]!.threatValue - s.powers[a]!.threatValue);
         if (withTokens.length === 0) continue;
         const greatest = withTokens[0]!;
-        s = log.apply(s, { type: 'world_card_effect', subtype: 'noble_scrutiny', power: greatest, regionId });
+        s = log.apply(s, { type: 'world_card_effect', subtype: 'witch_hunters', power: greatest, regionId });
       }
       break;
     }
 
-    case 'the_exchange': {
+    case 'chaos_stone_discovery': {
       // Each player with 1+ figure on a region with Chaos Stone draws 1 card
       for (const power of s.activePowers) {
         const hasChaosStoneRegion = REGION_ORDER.some(r =>
@@ -455,7 +455,7 @@ function applyWorldCardPersistentEffect(
           followersInRegion(s, r, power).length > 0
         );
         if (hasChaosStoneRegion) {
-          s = drawOneCard(s, power, log, 'The Exchange');
+          s = drawOneCard(s, power, log, 'Chaos Stone Discovery');
         }
       }
       break;
@@ -469,14 +469,14 @@ function applyWorldCardPersistentEffect(
   return { state: s };
 }
 
-function eligibleNormagneHeirPowers(state: GameState): Power[] {
+function eligibleNormagneKnightsPowers(state: GameState): Power[] {
   return state.activePowers.filter(power =>
     followersInRegion(state, 'normagne', power).length > 0 &&
     state.powers[power]!.hand.length > 0
   );
 }
 
-function pauseForNormagneHeirDiscard(
+function pauseForNormagneKnightsDiscard(
   state: GameState,
   slotIndex: number,
   remainingPowers: Power[],
@@ -486,7 +486,7 @@ function pauseForNormagneHeirDiscard(
   if (!power) return { state };
 
   const context = {
-    cardId: 'normagne_heir',
+    cardId: 'normagne_knights',
     slotIndex,
     remainingPowers: rest,
     handSize: state.powers[power]!.hand.length,
@@ -504,7 +504,7 @@ function pauseForNormagneHeirDiscard(
     power,
     actionKind: 'world_card_effect',
     context,
-    description: `${power} must discard a Chaos card for ${WORLD_CARD_BY_ID['normagne_heir']!.name}.`,
+    description: `${power} must discard a Chaos card for ${WORLD_CARD_BY_ID['normagne_knights']!.name}.`,
   });
   return { state: s };
 }
@@ -515,27 +515,27 @@ export function applyWorldCardEffectChoice(
 ): { state: GameState; log: GameLog } {
   const log = new GameLog();
   const ctx = state.pendingAction?.context ?? {};
-  if (action.cardId !== 'normagne_heir' || ctx['cardId'] !== 'normagne_heir') {
+  if (action.cardId !== 'normagne_knights' || ctx['cardId'] !== 'normagne_knights') {
     return { state: { ...state, pendingAction: null }, log };
   }
   if (state.pendingAction?.waitingFor !== action.power) {
-    throw new Error(`Normagne Heir discard from ${action.power} but waiting for ${state.pendingAction?.waitingFor}`);
+    throw new Error(`Normagne Knights discard from ${action.power} but waiting for ${state.pendingAction?.waitingFor}`);
   }
 
   const p = state.powers[action.power]!;
   const chosen = action.choices['cardId'];
-  if (typeof chosen !== 'string') throw new Error('Normagne Heir requires choices.cardId');
+  if (typeof chosen !== 'string') throw new Error('Normagne Knights requires choices.cardId');
   if (!p.hand.includes(chosen) && !p.hand.includes('?')) {
     throw new Error(`${action.power} cannot discard ${chosen}`);
   }
 
   let s: GameState = { ...state, pendingAction: null };
-  s = log.apply(s, { type: 'world_card_effect', subtype: 'normagne_heir_discard', power: action.power, cardId: chosen });
+  s = log.apply(s, { type: 'world_card_effect', subtype: 'normagne_knights_discard', power: action.power, cardId: chosen });
 
   const slotIndex = (ctx['slotIndex'] as number | undefined) ?? 0;
   const remainingPowers = ((ctx['remainingPowers'] as Power[] | undefined) ?? [])
     .filter(power => followersInRegion(s, 'normagne', power).length > 0 && s.powers[power]!.hand.length > 0);
-  ({ state: s } = pauseForNormagneHeirDiscard(s, slotIndex, remainingPowers, log));
+  ({ state: s } = pauseForNormagneKnightsDiscard(s, slotIndex, remainingPowers, log));
   if (s.pendingAction !== null) return { state: s, log };
 
   return continueEndPhaseFromWorldSlot(s, slotIndex + 1, log);

@@ -84,7 +84,7 @@ export interface PowerState {
   discardIds: string[];
   upgradesInPlay: string[];      // upgrade card IDs currently active
   availableUpgradeIds: string[]; // upgrade cards not yet played
-  claimedPeasants: number;       // collected via battle (for Peasant Harvest)
+  claimedPeasants: number;       // collected via battle (for Plunged into Chaos)
   passedSummoning: boolean;
   followers: FollowerInstance[]; // all followers (on board + reserve)
   freeRedeployIds: string[];    // follower IDs that used a free redeploy this round (Plaguecarrier upgrade)
@@ -294,18 +294,18 @@ export type GameEvent =
   // ── End ──────────────────────────────────────────────────────────────────────
   | { type: 'narcotic_release'; power: Power; followerId: string }
   | { type: 'hero_removal'; regionId: RegionId; power: Power; followerClass: FollowerClass; followerId: string }
-  | { type: 'world_card_effect'; subtype: 'normagne_heir_discard'; power: Power; cardId: string }
-  | { type: 'world_card_effect'; subtype: 'northern_heir'; power: Power; regionId: RegionId }
-  | { type: 'world_card_effect'; subtype: 'diplomatic_envoy'; power: Power; regionId: RegionId }
-  | { type: 'world_card_effect'; subtype: 'chaos_countermeasures'; power: Power; regionId: RegionId }
+  | { type: 'world_card_effect'; subtype: 'normagne_knights_discard'; power: Power; cardId: string }
+  | { type: 'world_card_effect'; subtype: 'dwarf_trollslayers'; power: Power; regionId: RegionId }
+  | { type: 'world_card_effect'; subtype: 'road_wardens'; power: Power; regionId: RegionId }
+  | { type: 'world_card_effect'; subtype: 'ratmen_scavengers'; power: Power; regionId: RegionId }
   | { type: 'world_card_effect'; subtype: 'great_exorcism_figures'; regionId: RegionId }
   | { type: 'world_card_effect'; subtype: 'great_exorcism_events'; regionId: RegionId; eventsMoved: number }
-  | { type: 'world_card_effect'; subtype: 'central_overpopulation'; regionId: RegionId }
-  | { type: 'world_card_effect'; subtype: 'cleansing_wave'; regionId: RegionId }
-  | { type: 'world_card_effect'; subtype: 'noble_scrutiny'; power: Power; regionId: RegionId }
-  | { type: 'world_card_effect'; subtype: 'eastern_armistice'; power: Power; regionId: RegionId; followerClass: FollowerClass; followerId: string }
-  | { type: 'world_card_effect'; subtype: 'peasant_harvest'; power: Power; vp: number; claimed: number }
-  | { type: 'world_card_effect'; subtype: 'accelerating_doom' }
+  | { type: 'world_card_effect'; subtype: 'norse_reavers'; regionId: RegionId }
+  | { type: 'world_card_effect'; subtype: 'the_grail_is_found'; regionId: RegionId }
+  | { type: 'world_card_effect'; subtype: 'witch_hunters'; power: Power; regionId: RegionId }
+  | { type: 'world_card_effect'; subtype: 'dark_elf_corsairs'; power: Power; regionId: RegionId; followerClass: FollowerClass; followerId: string }
+  | { type: 'world_card_effect'; subtype: 'plunged_into_chaos'; power: Power; vp: number; claimed: number }
+  | { type: 'world_card_effect'; subtype: 'the_kaisers_decree' }
   | { type: 'world_card_effect'; subtype: 'forward_scouts_empty' }
   | { type: 'ruination_scoring'; regionId: RegionId; cardIndex: number; first: Power[]; firstVP: number; second: Power[]; secondVP: number }
   | { type: 'dial_advance'; power: Power; position: number; threat: number | 'victory' }
@@ -384,7 +384,7 @@ export interface WorldCardEffectAction {
   kind: 'world_card_effect';
   power: Power;
   cardId: string;
-  choices: Record<string, unknown>; // normagne_heir: { cardId: string }; eastern_armistice: { followerId: string }
+  choices: Record<string, unknown>; // normagne_knights: { cardId: string }; dark_elf_corsairs: { followerId: string }
 }
 
 export interface UpgradeChoiceAction {

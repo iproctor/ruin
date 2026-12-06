@@ -296,7 +296,7 @@ export default function MultiplayerLobbyPage() {
   // ── Render ───────────────────────────────────────────────────────────────
   return (
     <main className="lobby">
-      <div className="lobby-backdrop" aria-hidden="true" style={worldCardArt('grand_muster') ? { backgroundImage: `url(${worldCardArt('grand_muster')})` } : undefined} />
+      <div className="lobby-backdrop" aria-hidden="true" style={worldCardArt('the_crusade_is_come') ? { backgroundImage: `url(${worldCardArt('the_crusade_is_come')})` } : undefined} />
       <div className="lobby-grain" aria-hidden="true" />
       <div className="lobby-vignette" aria-hidden="true" />
 

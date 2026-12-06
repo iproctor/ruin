@@ -501,7 +501,7 @@ function removeFigure(state: GameState, regionId: RegionId, followerId: string):
 }
 
 function claimPeasant(state: GameState, regionId: RegionId, power: Power): GameState {
-  // Claimed peasants are held by the claiming power (for Peasant Harvest) and
+  // Claimed peasants are held by the claiming power (for Plunged into Chaos) and
   // are NOT returned to the board's tokenSupply.
   const region = state.regions[regionId]!;
   const idx = region.tokens.indexOf('peasant');
@@ -712,7 +712,7 @@ function applyWorldCardEffect(
   event: Extract<GameEvent, { type: 'world_card_effect' }>,
 ): GameState {
   switch (event.subtype) {
-    case 'normagne_heir_discard': {
+    case 'normagne_knights_discard': {
       const p = state.powers[event.power]!;
       let idx = p.hand.indexOf(event.cardId);
       if (idx === -1) idx = p.hand.indexOf('?');
@@ -722,11 +722,11 @@ function applyWorldCardEffect(
         discardIds: [...p.discardIds, event.cardId],
       });
     }
-    case 'northern_heir':
+    case 'dwarf_trollslayers':
       return addToken(state, event.regionId, 'hero');
-    case 'diplomatic_envoy':
+    case 'road_wardens':
       return removeToken(state, event.regionId, 'hero');
-    case 'chaos_countermeasures':
+    case 'ratmen_scavengers':
       return addToken(state, event.regionId, 'ratmen');
     case 'great_exorcism_figures': {
       // Remove all Cultists from region
@@ -749,10 +749,10 @@ function applyWorldCardEffect(
     case 'great_exorcism_events':
       // Actual token movement handled by preceding token_removed/token_placed events
       return state;
-    case 'central_overpopulation':
+    case 'norse_reavers':
       // Peasant removal handled by preceding token_removed event
       return state;
-    case 'cleansing_wave':
+    case 'the_grail_is_found':
       return {
         ...state,
         regions: {
@@ -763,13 +763,13 @@ function applyWorldCardEffect(
           },
         },
       };
-    case 'noble_scrutiny':
+    case 'witch_hunters':
       return removeCorruption(state, event.regionId, event.power, 1);
-    case 'eastern_armistice':
+    case 'dark_elf_corsairs':
       return removeFigure(state, event.regionId, event.followerId);
-    case 'peasant_harvest':
+    case 'plunged_into_chaos':
       return scoreVP(state, event.power, event.vp);
-    case 'accelerating_doom':
+    case 'the_kaisers_decree':
     case 'forward_scouts_empty':
       return state;
   }

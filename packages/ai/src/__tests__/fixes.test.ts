@@ -181,7 +181,7 @@ describe('Step 1 MCTS forced-playout descent fix', () => {
     expect(MCTS_ACTION_KINDS.has('summoning_action')).toBe(true);
   });
 
-  test('Wave 1: filter-actions respects ratmens_price slot cap and active war_frenzy filter', () => {
+  test('Wave 1: filter-actions respects the_rat_gods_due slot cap and active war_frenzy filter', () => {
     const s = makeSummoningState('xarm');
     const gormenCultist = s.powers.gormen.followers.find(f => f.class === 'cultist')!;
     // Clear peasants across all regions so only talvimaa has a war_frenzy target
@@ -209,7 +209,7 @@ describe('Step 1 MCTS forced-playout descent fix', () => {
     };
     // With an enemy in open talvimaa, war_frenzy in empty norrsund IS filtered as pointless
     expect(isPointlessAction(sWithTargetElsewhere, wfEmpty)).toBe(true);
-    // Now activate ratmens_price + put a ratmen token & 1 card in talvimaa (0 available slots!)
+    // Now activate the_rat_gods_due + put a ratmen token & 1 card in talvimaa (0 available slots!)
     const filledRegions: GameState['regions'] = {
       ...baseRegions,
       talvimaa: {
@@ -224,9 +224,9 @@ describe('Step 1 MCTS forced-playout descent fix', () => {
     const sRatBlocked: GameState = {
       ...sWithTargetElsewhere,
       regions: filledRegions,
-      worldTrack: { ...s.worldTrack, slot1: 'ratmens_price' },
+      worldTrack: { ...s.worldTrack, slot1: 'the_rat_gods_due' },
     };
-    // Because talvimaa has 0 available slots under ratmens_price, norrsund is NOT falsely blocked
+    // Because talvimaa has 0 available slots under the_rat_gods_due, norrsund is NOT falsely blocked
     expect(isPointlessAction(sRatBlocked, wfEmpty)).toBe(false);
   });
 
@@ -833,11 +833,11 @@ describe('Step 1 MCTS forced-playout descent fix', () => {
     };
     expect(isPointlessAction(sSL2, { kind: 'summoning_play_card', power: 'lasha', cardId: 'lasha_sweet_lies', toRegion: 'the_barrens', slotIndex: 1 })).toBe(true);
 
-    // 3. Hidden Influence on Peasant-only region under Raise the Militia: pruned when Lasha has 0 figures there,
+    // 3. Hidden Influence on Peasant-only region under Peasant Uprising: pruned when Lasha has 0 figures there,
     //    allowed when Lasha has a figure there to lower resistance for domination.
     const sHIP: GameState = {
       ...sLasha,
-      worldTrack: { ...sLasha.worldTrack, slot1: 'raise_the_militia' },
+      worldTrack: { ...sLasha.worldTrack, slot1: 'peasant_uprising' },
       regions: { ...sLasha.regions, norrsund: { ...sLasha.regions.norrsund, tokens: ['peasant'] } },
     };
     expect(isPointlessAction(sHIP, { kind: 'summoning_play_card', power: 'lasha', cardId: 'lasha_hidden_influence', toRegion: 'norrsund', slotIndex: 0 })).toBe(true);

@@ -2,7 +2,7 @@ import { Router } from 'express';
 import { eq, inArray, asc, and, gte } from 'drizzle-orm';
 import { z } from 'zod';
 import type { Power, PlayerType, Action } from '@ruin/engine';
-import { maskEvents } from '@ruin/engine';
+import { maskEvents, migrateLegacyIds } from '@ruin/engine';
 import { requireAuth, optionalAuth } from '../middleware/auth.js';
 import {
   createGame,
@@ -446,7 +446,7 @@ router.get('/:id/stream', optionalAuth, (req, res) => {
           .where(and(eq(gameEvents.gameId, id), gte(gameEvents.seq, sinceSeq)))
           .orderBy(asc(gameEvents.seq));
         if (newEventRows.length > 0) {
-          const newEvents = newEventRows.map(r => r.event as unknown as import('@ruin/engine').GameEvent);
+          const newEvents = newEventRows.map(r => migrateLegacyIds(r.event as unknown as import('@ruin/engine').GameEvent));
           const masked = maskEvents(newEvents, viewerPower);
           const lastRow = newEventRows[newEventRows.length - 1]!;
           const nextSeq = lastRow.seq + 1;

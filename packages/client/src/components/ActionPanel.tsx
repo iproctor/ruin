@@ -455,20 +455,20 @@ function TenzenDiscardPanel({
 
 // Card IDs that ask for N different regions. The value is the required count.
 const WORLD_MULTI_REGION_CARDS: Record<string, number> = {
-  chaos_storm: 3,
-  diplomatic_envoy: 3,
+  meteor_showers: 3,
+  road_wardens: 3,
 };
 
-// Cards that need three groups of N region picks (Grand Muster: 2 each for
+// Cards that need three groups of N region picks (The Crusade is Come: 2 each for
 // peasants, heroes, nobles). Picks must all be distinct across all groups.
 const WORLD_GROUPED_REGION_CARDS: Record<string, { peasants: number; heroes: number; nobles: number }> = {
-  grand_muster: { peasants: 2, heroes: 2, nobles: 2 },
+  the_crusade_is_come: { peasants: 2, heroes: 2, nobles: 2 },
 };
 
 // Cards where the player picks between two fixed region pairs (A or B).
 const WORLD_PAIR_CHOICES: Record<string, { ab: [string, string]; cd: [string, string] }> = {
-  northern_heir: { ab: ['Norrsund', 'Volensk'],    cd: ['Talvimaa', 'Mittelreich'] },
-  ratmens_price: { ab: ['Normagne', 'Mittelreich'], cd: ['Almerida', 'Toscavar'] },
+  dwarf_trollslayers: { ab: ['Norrsund', 'Volensk'],    cd: ['Talvimaa', 'Mittelreich'] },
+  the_rat_gods_due: { ab: ['Normagne', 'Mittelreich'], cd: ['Almerida', 'Toscavar'] },
 };
 
 function WorldChoicePanel({
@@ -1485,14 +1485,14 @@ function WorldCardEffectPanel({
   const [selectedRegion, setSelectedRegion] = useState<RegionId | null>(null);
   const cardId = (context['cardId'] as string | undefined) ?? '';
 
-  if (cardId === 'normagne_heir') {
+  if (cardId === 'normagne_knights') {
     const freePlay = !!state.companionOptions?.humanPlaysFree && state.powers[myPower]?.playerType === 'human';
     const hand = state.powers[myPower]?.hand ?? [];
     if (freePlay) {
       return (
         <div style={{ display: 'flex', flexDirection: 'column', gap: '0.5rem' }}>
           <div style={{ fontSize: '0.8rem', color: ERROR }}>
-            Normagne Heir — discard 1 card from your physical hand.
+            Normagne Knights — discard 1 card from your physical hand.
           </div>
           <button
             className="danger"
@@ -1521,7 +1521,7 @@ function WorldCardEffectPanel({
     return (
       <div style={{ display: 'flex', flexDirection: 'column', gap: '0.5rem' }}>
         <div style={{ fontSize: '0.8rem', color: ERROR }}>
-          Normagne Heir — choose 1 card to discard:
+          Normagne Knights — choose 1 card to discard:
         </div>
         <div style={{ display: 'flex', gap: '0.4rem', flexWrap: 'wrap' }}>
           {visibleEntries.map(({ discardId, i }) => (
@@ -1539,7 +1539,7 @@ function WorldCardEffectPanel({
     );
   }
 
-  if (cardId === 'eastern_armistice') {
+  if (cardId === 'dark_elf_corsairs') {
     const regionId = context['regionId'] as RegionId | undefined;
     const figures = regionId && state.regions[regionId]
       ? followersInRegion(state, regionId, myPower)
@@ -1548,7 +1548,7 @@ function WorldCardEffectPanel({
     return (
       <div style={{ display: 'flex', flexDirection: 'column', gap: '0.5rem' }}>
         <div style={{ fontSize: '0.8rem', color: ERROR }}>
-          Eastern Armistice — choose 1 figure to remove{regionId ? ` from ${REGION_LABELS[regionId]}` : ''}:
+          Dark Elf Corsairs — choose 1 figure to remove{regionId ? ` from ${REGION_LABELS[regionId]}` : ''}:
         </div>
         <div style={{ display: 'flex', gap: '0.4rem', flexWrap: 'wrap' }}>
           {figures.length === 0 && (

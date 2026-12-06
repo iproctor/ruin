@@ -154,7 +154,7 @@ export default function HomePage() {
             <div className="home-mode-sub">play against AI opponents</div>
           </Link>
           <Link to="/lobby" className="home-mode">
-            <div className="home-mode-art" aria-hidden="true" style={worldCardArt('grand_muster') ? { backgroundImage: `url(${worldCardArt('grand_muster')})` } : undefined} />
+            <div className="home-mode-art" aria-hidden="true" style={worldCardArt('the_crusade_is_come') ? { backgroundImage: `url(${worldCardArt('the_crusade_is_come')})` } : undefined} />
             <div className="home-mode-label">Summon Rivals</div>
             <div className="home-mode-sub">lobby, chat, and find a game</div>
           </Link>

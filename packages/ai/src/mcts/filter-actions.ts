@@ -64,7 +64,7 @@ export function isPointlessAction(state: GameState, action: Action, legalActions
       );
       if (hasEnemies) return false;
       if (region.tokens.includes('peasant')) return false;
-      if (isWorldCardActive(state, 'the_exchange') && region.tokens.includes('chaos_stone')) return false;
+      if (isWorldCardActive(state, 'chaos_stone_discovery') && region.tokens.includes('chaos_stone')) return false;
       // Bridge check: allows stepping into a ruined region if it is adjacent to
       // a non-ruined region that this power does not already occupy or touch.
       const ownRegions = new Set<RegionId>();
@@ -105,7 +105,7 @@ export function isPointlessAction(state: GameState, action: Action, legalActions
 
   // Hidden Influence follow-up choice:
   // 1) When a Noble or Hero is present, don't waste the 1-PP card moving a
-  //    Peasant unless Raise the Militia or Peasant Harvest makes Peasants relevant.
+  //    Peasant unless Peasant Uprising or Plunged into Chaos makes Peasants relevant.
   // 2) Don't self-sabotage by pulling the sole Noble/Hero out of a non-War-Cry
   //    region where Lasha has untipped corruption-laying figures unless the
   //    destination opens a fresh Lasha DAC region of equal or greater strength.
@@ -116,8 +116,8 @@ export function isPointlessAction(state: GameState, action: Action, legalActions
     const { token, toRegion } = (action.choices as { token?: string; toRegion?: RegionId }) ?? {};
     const reg = state.regions[action.regionId];
     if (token === 'peasant' &&
-        !isWorldCardActive(state, 'raise_the_militia') &&
-        !isWorldCardActive(state, 'peasant_harvest')) {
+        !isWorldCardActive(state, 'peasant_uprising') &&
+        !isWorldCardActive(state, 'plunged_into_chaos')) {
       if (reg && reg.tokens.some(t => t === 'noble' || t === 'hero')) return true;
     }
     const lashaPs = state.powers['lasha'];
@@ -215,11 +215,11 @@ export function isPointlessAction(state: GameState, action: Action, legalActions
         const destFigs = followersInRegion(state, toRegion);
         if (controller === 'tenzen') {
           // Never teleport own figure into a dead ruined region (no enemies,
-          // no peasant, no The Exchange stone).
+          // no peasant, no Chaos Stone Discovery stone).
           if (dest.ruinationCardIndex !== null) {
             const hasEnemies = destFigs.some(f => (f.controlledBy ?? f.power) !== 'tenzen');
             if (!hasEnemies && !dest.tokens.includes('peasant') &&
-                !(isWorldCardActive(state, 'the_exchange') && dest.tokens.includes('chaos_stone'))) {
+                !(isWorldCardActive(state, 'chaos_stone_discovery') && dest.tokens.includes('chaos_stone'))) {
               return true;
             }
           }
@@ -257,7 +257,7 @@ export function isPointlessAction(state: GameState, action: Action, legalActions
 
   // Soft filters for 0-cost cards with no magic symbol: only filter regions
   // lacking a valid target when an affordable region WITH a target (and open
-  // card slot under ratmens_price) exists.
+  // card slot under the_rat_gods_due) exists.
   if (action.cardId === 'tenzen_siphon_power') {
     const hasDrainableHere = enemyCultists.some(f => {
       const ctrl = f.controlledBy ?? f.power;
@@ -332,7 +332,7 @@ export function isPointlessAction(state: GameState, action: Action, legalActions
     const regionHasEnemyThreat = (r: RegionId): boolean => {
       const reg = state.regions[r];
       if (!reg) return false;
-      if (isWorldCardActive(state, 'mittelreich_diplomacy') && reg.tokens.includes('event')) return false;
+      if (isWorldCardActive(state, 'electors_sue_for_peace') && reg.tokens.includes('event')) return false;
       const changer = reg.chaosCards.some(c => c !== null && c.cardId === 'tenzen_changer_of_fate');
       if (!changer && reg.chaosCards.some(c => c !== null && c.cardId === 'lasha_ecstasy')) return false;
       if (!changer && reg.chaosCards.some(c => c !== null && c.cardId === 'xarm_war_frenzy')) return true;
@@ -633,7 +633,7 @@ export function isPointlessAction(state: GameState, action: Action, legalActions
     case 'xarm_ritual_death':
     case 'xarm_bloody_rebirth': {
       if (enemyFigs.length === 0) return true;
-      if (isWorldCardActive(state, 'mittelreich_diplomacy') && region.tokens.includes('event')) return true;
+      if (isWorldCardActive(state, 'electors_sue_for_peace') && region.tokens.includes('event')) return true;
       const changer = region.chaosCards.some(c => c !== null && c.cardId === 'tenzen_changer_of_fate');
       if (!changer && region.chaosCards.some(c => c !== null && c.cardId === 'lasha_ecstasy')) return true;
       const xarmHeartseekers = state.powers['xarm']?.upgradesInPlay.includes('xarm_heartseekers_up') ?? false;
@@ -705,12 +705,12 @@ export function isPointlessAction(state: GameState, action: Action, legalActions
       return enemyCultists.length === 0;
 
     // Plane of Ecstasy (2 PP): cancels battle dice in this region. Pointless
-    // if fewer than 2 powers have figures here, Mittelreich Diplomacy already
+    // if fewer than 2 powers have figures here, Electors Sue for Peace already
     // prevents battle here, nobody present can roll any battle dice, or Lasha
     // has 0 figures here and Xarm cannot roll battle dice here either (spending
     // 2 PP just to protect Gormen/Tenzen from each other).
     case 'lasha_ecstasy': {
-      if (isWorldCardActive(state, 'mittelreich_diplomacy') && region.tokens.includes('event')) return true;
+      if (isWorldCardActive(state, 'electors_sue_for_peace') && region.tokens.includes('event')) return true;
       const powersHere = new Set(allFigs.map(f => f.controlledBy ?? f.power));
       if (powersHere.size < 2) return true;
       const xarmHeartseekers = state.powers['xarm']?.upgradesInPlay.includes('xarm_heartseekers_up') ?? false;
@@ -737,7 +737,7 @@ export function isPointlessAction(state: GameState, action: Action, legalActions
     // if no opponent can roll any battle dice here.
     case 'gormen_rain_of_bile': {
       if (ownFigs.length === 0) return true;
-      if (isWorldCardActive(state, 'mittelreich_diplomacy') && region.tokens.includes('event')) return true;
+      if (isWorldCardActive(state, 'electors_sue_for_peace') && region.tokens.includes('event')) return true;
       const changer = region.chaosCards.some(c => c !== null && c.cardId === 'tenzen_changer_of_fate');
       if (!changer && region.chaosCards.some(c => c !== null && c.cardId === 'lasha_ecstasy')) return true;
       const xarmHeartseekers = state.powers['xarm']?.upgradesInPlay.includes('xarm_heartseekers_up') ?? false;
@@ -790,7 +790,7 @@ export function isPointlessAction(state: GameState, action: Action, legalActions
           return followersInRegion(state, r).some(f => (f.controlledBy ?? f.power) === power);
         })) return true;
         const ratmen = region.tokens.filter(t => t === 'ratmen').length;
-        const resistance = region.baseValue - ratmen + (isWorldCardActive(state, 'raise_the_militia') ? region.tokens.filter(t => t === 'peasant').length : 0);
+        const resistance = region.baseValue - ratmen + (isWorldCardActive(state, 'peasant_uprising') ? region.tokens.filter(t => t === 'peasant').length : 0);
         const existingOwnCardDom = region.chaosCards.reduce((sum, c) => {
           if (!c || c.playedBy !== power) return sum;
           const def = CHAOS_CARDS.find(d => d.id === c.cardId);
@@ -821,23 +821,23 @@ export function isPointlessAction(state: GameState, action: Action, legalActions
       return false;
     }
 
-    // Hidden Influence (1 PP): block Peasant-only regions unless Raise the Militia
-    // or Peasant Harvest makes Peasants relevant AND the Peasant actually affects
-    // a contested region (own figures here for Raise the Militia, or enemy attacker
-    // here / own attacker on board for Peasant Harvest). For Noble-only regions
+    // Hidden Influence (1 PP): block Peasant-only regions unless Peasant Uprising
+    // or Plunged into Chaos makes Peasants relevant AND the Peasant actually affects
+    // a contested region (own figures here for Peasant Uprising, or enemy attacker
+    // here / own attacker on board for Plunged into Chaos). For Noble-only regions
     // (no Hero, Peasants irrelevant), require at least one useful non-ruined
     // destination so Lasha doesn't pay 1 PP to toss a Noble into an empty/unreachable region.
     case 'lasha_hidden_influence': {
-      const raiseMilitia = isWorldCardActive(state, 'raise_the_militia');
-      const peasantHarvest = isWorldCardActive(state, 'peasant_harvest');
+      const raiseMilitia = isWorldCardActive(state, 'peasant_uprising');
+      const peasantHarvest = isWorldCardActive(state, 'plunged_into_chaos');
       const hasHero = region.tokens.includes('hero');
       const hasNoble = region.tokens.includes('noble');
       const hasPeasant = region.tokens.includes('peasant');
       if (!hasHero && !hasNoble) {
         if (!hasPeasant || (!raiseMilitia && !peasantHarvest)) return true;
-        // Peasant-only region under Raise the Militia / Peasant Harvest:
+        // Peasant-only region under Peasant Uprising / Plunged into Chaos:
         // only useful if removing the Peasant helps Lasha's figures here,
-        // denies an enemy attacker (Peasant Harvest), or moves it onto a Lasha
+        // denies an enemy attacker (Plunged into Chaos), or moves it onto a Lasha
         // attacker on the board.
         if (raiseMilitia && ownFigs.length > 0) return false;
         if (peasantHarvest) {
@@ -939,9 +939,9 @@ function xarmCanAttackInRegion(state: GameState, regionId: string): boolean {
   const hasEcstasy = region.chaosCards.some(c => c !== null && c.cardId === 'lasha_ecstasy');
   if (hasEcstasy) return false;
 
-  // Mittelreich Diplomacy world card: no battles in regions with event tokens.
-  const hasDiplomacy = state.worldTrack.slot1 === 'mittelreich_diplomacy'
-    || state.worldTrack.slot2 === 'mittelreich_diplomacy';
+  // Electors Sue for Peace world card: no battles in regions with event tokens.
+  const hasDiplomacy = state.worldTrack.slot1 === 'electors_sue_for_peace'
+    || state.worldTrack.slot2 === 'electors_sue_for_peace';
   if (hasDiplomacy && region.tokens.includes('event')) return false;
 
   const hasWarFrenzy = region.chaosCards.some(

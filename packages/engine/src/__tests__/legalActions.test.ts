@@ -140,14 +140,14 @@ describe('tenzen_discard', () => {
 // ─── World card effects ───────────────────────────────────────────────────────
 
 describe('world_card_effect', () => {
-  test('Normagne Heir enumerates each discard choice in hand', () => {
+  test('Normagne Knights enumerates each discard choice in hand', () => {
     let s = giveCards(makeState(), 'xarm', ['xarm_war_cry', 'xarm_war_frenzy']);
     s = {
       ...s,
       pendingAction: {
         waitingFor: 'xarm',
         actionKind: 'world_card_effect',
-        context: { cardId: 'normagne_heir' },
+        context: { cardId: 'normagne_knights' },
       },
     };
     const actions = getLegalActions(s, 'xarm').filter(a => a.kind === 'world_card_effect');
@@ -156,7 +156,7 @@ describe('world_card_effect', () => {
     expect(actions.some(a => (a as any).choices.cardId === 'xarm_war_frenzy')).toBe(true);
   });
 
-  test('Eastern Armistice enumerates unique removable figures in the pending region (dedupes identical)', () => {
+  test('Dark Elf Corsairs enumerates unique removable figures in the pending region (dedupes identical)', () => {
     let s = placeFollower(makeState(), 'xarm', 'cultist', 'norrsund');
     s = placeFollower(s, 'xarm', 'cultist', 'norrsund');
     s = placeFollower(s, 'xarm', 'warrior', 'norrsund');
@@ -165,7 +165,7 @@ describe('world_card_effect', () => {
       pendingAction: {
         waitingFor: 'xarm',
         actionKind: 'world_card_effect',
-        context: { cardId: 'eastern_armistice', regionId: 'norrsund' },
+        context: { cardId: 'dark_elf_corsairs', regionId: 'norrsund' },
       },
     };
     const actions = getLegalActions(s, 'xarm').filter(a => a.kind === 'world_card_effect');

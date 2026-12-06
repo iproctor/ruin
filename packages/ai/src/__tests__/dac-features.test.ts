@@ -3,7 +3,7 @@
  *   - optimisticDac per-power column includes already-earned `dialCounters`
  *   - optimisticDoubleTick flips on for the unique strict-max holder
  *   - expectedDac applies 0.6×dice attrition, plus all modifiers:
- *       Ecstasy / Chokepoint / War Frenzy / Pestilent Touch / Rain of Bile /
+ *       Ecstasy / Orcs Invade / War Frenzy / Pestilent Touch / Rain of Bile /
  *       Changer of Fate / Fate Shield (protected figures).
  *   - expectedDoubleTick mirrors the same strict-max logic over expectedDac.
  *
@@ -173,23 +173,23 @@ describe('expectedDac — non-xarm corruption attrition', () => {
     expect(readBlock(v, EXPECTED_DAC_START).gormen).toBe(0);
   });
 
-  test('Chokepoint+event caps xarm warrior at 1 die (0.6 hits) → 1.4 survivors < 2 → no DAC', () => {
+  test('Orcs Invade+event caps xarm warrior at 1 die (0.6 hits) → 1.4 survivors < 2 → no DAC', () => {
     let s = fresh();
     s = placeFigure(s, 'gormen', 'cultist', POP);
     s = placeFigure(s, 'gormen', 'cultist', POP);
     s = placeFigure(s, 'xarm', 'warrior', POP);
-    s = setWorldSlot(s, 1, 'the_chokepoint');
+    s = setWorldSlot(s, 1, 'orcs_invade');
     s = addToken(s, POP, 'event');
     const v = extractFeatures(s, 'gormen');
     expect(readBlock(v, EXPECTED_DAC_START).gormen).toBe(0);
   });
 
-  test('Chokepoint without event token has no effect — 2 dice still apply', () => {
+  test('Orcs Invade without event token has no effect — 2 dice still apply', () => {
     let s = fresh();
     s = placeFigure(s, 'gormen', 'cultist', POP);
     s = placeFigure(s, 'gormen', 'cultist', POP);
     s = placeFigure(s, 'xarm', 'warrior', POP);
-    s = setWorldSlot(s, 1, 'the_chokepoint'); // no event token
+    s = setWorldSlot(s, 1, 'orcs_invade'); // no event token
     const v = extractFeatures(s, 'gormen');
     expect(readBlock(v, EXPECTED_DAC_START).gormen).toBe(0);
   });
@@ -259,21 +259,21 @@ describe('expectedDac — xarm "1 kill" check', () => {
     expect(readBlock(v, EXPECTED_DAC_START).xarm).toBe(0);
   });
 
-  test('Chokepoint+event caps xarm at 1 die → 0.6 < 1 → no DAC', () => {
+  test('Orcs Invade+event caps xarm at 1 die → 0.6 < 1 → no DAC', () => {
     let s = fresh();
     s = placeFigure(s, 'xarm', 'warrior', POP);
     s = placeFigure(s, 'gormen', 'cultist', POP);
-    s = setWorldSlot(s, 1, 'the_chokepoint');
+    s = setWorldSlot(s, 1, 'orcs_invade');
     s = addToken(s, POP, 'event');
     const v = extractFeatures(s, 'xarm');
     expect(readBlock(v, EXPECTED_DAC_START).xarm).toBe(0);
   });
 
-  test('Chokepoint+event + War Frenzy → 1+2=3 dice → 1.8 ≥ 1 → DAC', () => {
+  test('Orcs Invade+event + War Frenzy → 1+2=3 dice → 1.8 ≥ 1 → DAC', () => {
     let s = fresh();
     s = placeFigure(s, 'xarm', 'warrior', POP);
     s = placeFigure(s, 'gormen', 'cultist', POP);
-    s = setWorldSlot(s, 1, 'the_chokepoint');
+    s = setWorldSlot(s, 1, 'orcs_invade');
     s = addToken(s, POP, 'event');
     s = setChaosCard(s, POP, 0, 'xarm_war_frenzy', 'xarm');
     const v = extractFeatures(s, 'xarm');
@@ -369,9 +369,9 @@ describe('Wave 3 feature parity fixes (870 dims preserved)', () => {
     expect(readBlock(v, EXPECTED_DAC_START).xarm).toBeCloseTo(1 / 3, 5);
   });
 
-  test('mittelreich_diplomacy + event suppresses Xarm battle DAC and opponent attrition', () => {
+  test('electors_sue_for_peace + event suppresses Xarm battle DAC and opponent attrition', () => {
     let s = fresh();
-    s = setWorldSlot(s, 1, 'mittelreich_diplomacy');
+    s = setWorldSlot(s, 1, 'electors_sue_for_peace');
     s = addToken(s, POP, 'event');
     s = placeFigure(s, 'xarm', 'warrior', POP);
     s = placeFigure(s, 'xarm', 'warrior', POP);

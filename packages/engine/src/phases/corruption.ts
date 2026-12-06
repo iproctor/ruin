@@ -336,8 +336,8 @@ function calcResistance(
     resistance -= 2 * pandemicCopies;
   }
 
-  // Fortification world card: +1 per peasant
-  if (isWorldCardActive(state, 'raise_the_militia')) {
+  // Peasant Uprising world card: +1 per peasant
+  if (isWorldCardActive(state, 'peasant_uprising')) {
     const peasants = region.tokens.filter(t => t === 'peasant').length;
     resistance += peasants;
   }

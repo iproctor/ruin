@@ -276,32 +276,32 @@ function renderCardEffect(event: Extract<GameEvent, { type: 'card_effect' }>): R
 
 function renderWorldCardEffect(event: Extract<GameEvent, { type: 'world_card_effect' }>): ReactNode {
   switch (event.subtype) {
-    case 'normagne_heir_discard':
-      return <><WCard cardId="normagne_heir" /><T>:</T> <Pw power={event.power} /> <T>discards a card</T></>;
-    case 'northern_heir':
-      return <><WCard cardId="northern_heir" /><T>:</T> <Pw power={event.power} /> <T>places</T> <Tok type="noble" /> <T>in</T> <Rg id={event.regionId} /></>;
-    case 'diplomatic_envoy':
-      return <><WCard cardId="diplomatic_envoy" /><T>:</T> <Pw power={event.power} /> <T>removes</T> <Tok type="noble" /> <T>from</T> <Rg id={event.regionId} /></>;
-    case 'chaos_countermeasures':
-      return <><WCard cardId="chaos_countermeasures" /><T>:</T> <Pw power={event.power} /> <T>places Hero in</T> <Rg id={event.regionId} /></>;
+    case 'normagne_knights_discard':
+      return <><WCard cardId="normagne_knights" /><T>:</T> <Pw power={event.power} /> <T>discards a card</T></>;
+    case 'dwarf_trollslayers':
+      return <><WCard cardId="dwarf_trollslayers" /><T>:</T> <Pw power={event.power} /> <T>places</T> <Tok type="noble" /> <T>in</T> <Rg id={event.regionId} /></>;
+    case 'road_wardens':
+      return <><WCard cardId="road_wardens" /><T>:</T> <Pw power={event.power} /> <T>removes</T> <Tok type="noble" /> <T>from</T> <Rg id={event.regionId} /></>;
+    case 'ratmen_scavengers':
+      return <><WCard cardId="ratmen_scavengers" /><T>:</T> <Pw power={event.power} /> <T>places Hero in</T> <Rg id={event.regionId} /></>;
     case 'great_exorcism_figures':
-      return <><WCard cardId="great_exorcism" /><T>: all figures removed from</T> <Rg id={event.regionId} /></>;
+      return <><WCard cardId="high_mage_aids_mittelreich" /><T>: all figures removed from</T> <Rg id={event.regionId} /></>;
     case 'great_exorcism_events':
-      return <><WCard cardId="great_exorcism" /><T>: {event.eventsMoved} Event(s) →</T> <Rg id={event.regionId} /></>;
-    case 'central_overpopulation':
-      return <><WCard cardId="central_overpopulation" /><T>:</T> <Tok type="peasant" /> <T>removed from</T> <Rg id={event.regionId} /></>;
-    case 'cleansing_wave':
-      return <><WCard cardId="cleansing_wave" /><T>: all corruption removed from</T> <Rg id={event.regionId} /></>;
-    case 'noble_scrutiny':
-      return <><WCard cardId="noble_scrutiny" /><T>:</T> <Pw power={event.power} /> <T>removes 1 corruption from</T> <Rg id={event.regionId} /></>;
-    case 'eastern_armistice':
-      return <><WCard cardId="eastern_armistice" /><T>: removes</T> <Fig power={event.power} cls={event.followerClass} /></>;
-    case 'peasant_harvest':
-      return <><Pw power={event.power} /> <T>{event.vp} VP from</T> <WCard cardId="peasant_harvest" /> <T>({event.claimed}</T> <Tok type="peasant" /><T>)</T></>;
-    case 'accelerating_doom':
-      return <><WCard cardId="accelerating_doom" /><T>: drawing another World card</T></>;
+      return <><WCard cardId="high_mage_aids_mittelreich" /><T>: {event.eventsMoved} Event(s) →</T> <Rg id={event.regionId} /></>;
+    case 'norse_reavers':
+      return <><WCard cardId="norse_reavers" /><T>:</T> <Tok type="peasant" /> <T>removed from</T> <Rg id={event.regionId} /></>;
+    case 'the_grail_is_found':
+      return <><WCard cardId="the_grail_is_found" /><T>: all corruption removed from</T> <Rg id={event.regionId} /></>;
+    case 'witch_hunters':
+      return <><WCard cardId="witch_hunters" /><T>:</T> <Pw power={event.power} /> <T>removes 1 corruption from</T> <Rg id={event.regionId} /></>;
+    case 'dark_elf_corsairs':
+      return <><WCard cardId="dark_elf_corsairs" /><T>: removes</T> <Fig power={event.power} cls={event.followerClass} /></>;
+    case 'plunged_into_chaos':
+      return <><Pw power={event.power} /> <T>{event.vp} VP from</T> <WCard cardId="plunged_into_chaos" /> <T>({event.claimed}</T> <Tok type="peasant" /><T>)</T></>;
+    case 'the_kaisers_decree':
+      return <><WCard cardId="the_kaisers_decree" /><T>: drawing another World card</T></>;
     case 'forward_scouts_empty':
-      return <><WCard cardId="forward_scouts" /><T>: no</T> <CStone /> <T>on board</T></>;
+      return <><WCard cardId="up_from_the_undercity" /><T>: no</T> <CStone /> <T>on board</T></>;
   }
 }
 

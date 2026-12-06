@@ -401,79 +401,79 @@ export interface WorldCardDef {
 }
 
 export const WORLD_CARDS: WorldCardDef[] = [
-  { id: 'normagne_heir', name: 'Normagne Heir', count: 1, hasCometIcon: false, timing: 'persistent', requiresChoice: true,
+  { id: 'normagne_knights', name: 'Normagne Knights', count: 1, hasCometIcon: false, timing: 'persistent', requiresChoice: true,
     immediateEffect: 'Place a Hero token on Normagne and a Hero token on any other region.',
     persistentEffect: 'During Resolve World Cards: each player with 1+ figures on Normagne must discard a Chaos card of their choice, if possible.' },
 
-  { id: 'eastern_armistice', name: 'Eastern Armistice', count: 1, hasCometIcon: true, timing: 'end_of_battle', requiresChoice: false,
+  { id: 'dark_elf_corsairs', name: 'Dark Elf Corsairs', count: 1, hasCometIcon: true, timing: 'end_of_battle', requiresChoice: false,
     immediateEffect: 'Place an Event token on Almerida, Normagne, and Norrsund.',
     persistentEffect: 'At the end of the battle phase: each player must remove one of their figures from each region containing an Event token, if possible.' },
 
-  { id: 'northern_heir', name: 'Northern Heir', count: 1, hasCometIcon: false, timing: 'persistent', requiresChoice: true,
+  { id: 'dwarf_trollslayers', name: 'Dwarf Trollslayers', count: 1, hasCometIcon: false, timing: 'persistent', requiresChoice: true,
     immediateEffect: 'Place a Hero token on Norrsund and Volensk, OR on Talvimaa and Mittelreich.',
     persistentEffect: 'During Resolve World Cards: the player with the lowest Threat places a Hero token on a region where there is already a Hero token, if possible.' },
 
-  { id: 'mittelreich_diplomacy', name: 'Mittelreich Diplomacy', count: 1, hasCometIcon: true, timing: 'constant', requiresChoice: true,
+  { id: 'electors_sue_for_peace', name: 'Electors Sue for Peace', count: 1, hasCometIcon: true, timing: 'constant', requiresChoice: true,
     immediateEffect: 'Place an Event token on Mittelreich and an Event token on any other region.',
     persistentEffect: 'No battles may take place in regions containing at least 1 Event token.' },
 
-  { id: 'accelerating_doom', name: 'Accelerating Doom', count: 1, hasCometIcon: false, timing: 'discard', requiresChoice: false,
+  { id: 'the_kaisers_decree', name: "The Kaiser's Decree", count: 1, hasCometIcon: false, timing: 'discard', requiresChoice: false,
     immediateEffect: 'Discard this card from the game entirely, then draw and resolve another card from the top of the World Deck immediately.',
     persistentEffect: null },
 
-  { id: 'the_chokepoint', name: 'The Chokepoint', count: 1, hasCometIcon: true, timing: 'constant', requiresChoice: true,
+  { id: 'orcs_invade', name: 'Orcs Invade', count: 1, hasCometIcon: true, timing: 'constant', requiresChoice: true,
     immediateEffect: 'Place an Event token on The Barrens, Mittelreich, and Toscavar.',
     persistentEffect: 'Each player who battles in a region containing at least 1 Event token may only roll 1 battle die in total for that battle.' },
 
-  { id: 'chaos_storm', name: 'Chaos Storm', count: 2, hasCometIcon: false, timing: 'discard', requiresChoice: false,
+  { id: 'meteor_showers', name: 'Meteor Showers', count: 2, hasCometIcon: false, timing: 'discard', requiresChoice: false,
     immediateEffect: 'Place a Chaos Stone token on 3 different regions.',
     persistentEffect: null },
 
-  { id: 'central_overpopulation', name: 'Central Overpopulation', count: 1, hasCometIcon: true, timing: 'persistent', requiresChoice: true,
+  { id: 'norse_reavers', name: 'Norse Reavers', count: 1, hasCometIcon: true, timing: 'persistent', requiresChoice: true,
     immediateEffect: 'Place an Event token on Normagne, Mittelreich, and Toscavar. Then place a Peasant token on every region.',
     persistentEffect: 'During Resolve World Cards: remove one Peasant token from each region containing an Event token.' },
 
-  { id: 'raise_the_militia', name: 'Raise the Militia', count: 2, hasCometIcon: false, timing: 'constant', requiresChoice: false,
+  { id: 'peasant_uprising', name: 'Peasant Uprising', count: 2, hasCometIcon: false, timing: 'constant', requiresChoice: false,
     immediateEffect: 'Place a Peasant token on every region except The Barrens.',
     persistentEffect: 'Each Peasant token on the board increases the Resistance of its region by 1.' },
 
-  { id: 'peasant_harvest', name: 'Peasant Harvest', count: 4, hasCometIcon: false, timing: 'discard', requiresChoice: false,
+  { id: 'plunged_into_chaos', name: 'Plunged into Chaos', count: 4, hasCometIcon: false, timing: 'discard', requiresChoice: false,
     immediateEffect: 'Each player scores 1 VP per claimed Peasant token. The player with the most claimed Peasants scores an additional 3 VP. Claimed tokens are not discarded.',
     persistentEffect: null },
 
-  { id: 'diplomatic_envoy', name: 'Diplomatic Envoy', count: 1, hasCometIcon: false, timing: 'persistent', requiresChoice: false,
+  { id: 'road_wardens', name: 'Road Wardens', count: 1, hasCometIcon: false, timing: 'persistent', requiresChoice: false,
     immediateEffect: 'Place a Hero token on 3 different Populous regions.',
     persistentEffect: 'During Resolve World Cards: the player with the lowest Threat removes 1 Hero token from the board.' },
 
-  { id: 'chaos_countermeasures', name: 'Chaos Countermeasures', count: 1, hasCometIcon: false, timing: 'persistent', requiresChoice: false,
+  { id: 'ratmen_scavengers', name: 'Ratmen Scavengers', count: 1, hasCometIcon: false, timing: 'persistent', requiresChoice: false,
     immediateEffect: 'Place a Ratmen token on The Barrens and Pelascos.',
     persistentEffect: 'During Resolve World Cards: the player with the lowest Threat places a Ratmen token on any region containing at least 1 Chaos Stone token. If none, do nothing.' },
 
-  { id: 'great_exorcism', name: 'Great Exorcism', count: 1, hasCometIcon: true, timing: 'persistent', requiresChoice: true,
+  { id: 'high_mage_aids_mittelreich', name: 'High Mage Aids Mittelreich', count: 1, hasCometIcon: true, timing: 'persistent', requiresChoice: true,
     immediateEffect: 'Place an Event token on any region.',
     persistentEffect: "During Resolve World Cards: remove all Cultists from each region containing at least 1 Event token (return to owners' stockpiles). Then move all Event tokens to the region with the most corruption tokens." },
 
-  { id: 'grand_muster', name: 'Grand Muster', count: 1, hasCometIcon: false, timing: 'discard', requiresChoice: false,
+  { id: 'the_crusade_is_come', name: 'The Crusade is Come', count: 1, hasCometIcon: false, timing: 'discard', requiresChoice: false,
     immediateEffect: 'Place a Peasant token on 2 different regions, then a Hero token on 2 different regions, then a Noble token on 2 different regions.',
     persistentEffect: null },
 
-  { id: 'ratmens_price', name: "Ratmen's Price", count: 1, hasCometIcon: false, timing: 'constant', requiresChoice: true,
+  { id: 'the_rat_gods_due', name: "The Rat God's Due", count: 1, hasCometIcon: false, timing: 'constant', requiresChoice: true,
     immediateEffect: 'Place a Ratmen token on Normagne and Mittelreich, OR on Almerida and Toscavar.',
     persistentEffect: 'While this card remains in play, only 1 Chaos card may be played in any region containing 1 or more Ratmen tokens.' },
 
-  { id: 'cleansing_wave', name: 'Cleansing Wave', count: 1, hasCometIcon: true, timing: 'persistent', requiresChoice: false,
+  { id: 'the_grail_is_found', name: 'The Grail is Found', count: 1, hasCometIcon: true, timing: 'persistent', requiresChoice: false,
     immediateEffect: 'Place an Event token on Normagne and an Event token on a region adjacent to Normagne.',
     persistentEffect: 'During Resolve World Cards: remove all corruption tokens from each region containing at least 1 Event token.' },
 
-  { id: 'forward_scouts', name: 'Forward Scouts', count: 2, hasCometIcon: false, timing: 'discard', requiresChoice: false,
+  { id: 'up_from_the_undercity', name: 'Up From the Undercity', count: 2, hasCometIcon: false, timing: 'discard', requiresChoice: false,
     immediateEffect: 'Place a Ratmen token on any region (or adjacent region) containing 1+ Chaos Stone tokens. If none, do nothing.',
     persistentEffect: null },
 
-  { id: 'the_exchange', name: 'The Exchange', count: 1, hasCometIcon: false, timing: 'persistent', requiresChoice: true,
+  { id: 'chaos_stone_discovery', name: 'Chaos Stone Discovery', count: 1, hasCometIcon: false, timing: 'persistent', requiresChoice: true,
     immediateEffect: 'Place 2 Chaos Stone tokens on any region.',
     persistentEffect: 'During Resolve World Cards: each player with at least 1 figure on a region containing at least 1 Chaos Stone token draws 1 Chaos card.' },
 
-  { id: 'noble_scrutiny', name: 'Noble Scrutiny', count: 1, hasCometIcon: false, timing: 'persistent', requiresChoice: false,
+  { id: 'witch_hunters', name: 'Witch Hunters', count: 1, hasCometIcon: false, timing: 'persistent', requiresChoice: false,
     immediateEffect: 'Place a Hero token on Normagne, Mittelreich, and Almerida.',
     persistentEffect: 'During Resolve World Cards: in each region containing a Hero token, the player with the greatest Threat removes 1 of their corruption tokens from that region, if they have one there.' },
 ];

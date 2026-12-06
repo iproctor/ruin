@@ -506,110 +506,110 @@ Cards marked **☄** bear the Twin-tailed Comet icon. Cards marked **[Discard]**
 
 ---
 
-**Strategic Vanguard** (×1)
+**Normagne Knights** (×1)
 *Place a Hero token on Normagne and a Hero token on any other region.*
 During the Resolve World Cards step: each player with 1 or more figures on Normagne must discard a Chaos card of their choice, if possible.
 
 ---
 
-**Armistice** ☄ (×1)
+**Dark Elf Corsairs** ☄ (×1)
 *Place an Event token on Almerida, Normagne, and Norrsund.*
 At the end of the battle phase: each player must remove one of their figures from each region containing an Event token, if possible.
 
 ---
 
-**The Gambit** (×1)
+**Dwarf Trollslayers** (×1)
 *Place a Hero token on Norrsund and Volensk, OR on Talvimaa and Mittelreich.*
 During the Resolve World Cards step: the player with the lowest Threat places a Hero token on a region where there is already a Hero token, if possible.
 
 ---
 
-**War Zone** ☄ (×1)
+**Electors Sue for Peace** ☄ (×1)
 *Place an Event token on Mittelreich and an Event token on any other region.*
 While this card remains in play: no battles may take place in regions containing at least 1 Event token.
 
 ---
 
-**False Lead** [Discard] (×1)
+**The Kaiser's Decree** [Discard] (×1)
 *Discard this card from the game entirely, then draw and resolve another card from the top of the World Deck immediately. This brings the game one turn closer to the exhausted World Deck end condition.*
 
 ---
 
-**The Chokepoint** ☄ (×1)
+**Orcs Invade** ☄ (×1)
 *Place an Event token on The Barrens, Mittelreich, and Toscavar.*
 While this card remains in play: each player who battles in a region containing at least 1 Event token may only roll 1 battle die in total for that battle.
 
 ---
 
-**Buried Cache** [Discard] (×2)
+**Meteor Showers** [Discard] (×2)
 *Place a Chaos Stone token on 3 different regions.*
 
 ---
 
-**Misdirection** ☄ (×1)
+**Norse Reavers** ☄ (×1)
 *Place an Event token on Normagne, Mittelreich, and Toscavar. Then place a Peasant token on every region.*
 During the Resolve World Cards step: remove one Peasant token from each region containing an Event token.
 
 ---
 
-**Fortification** (×2)
+**Peasant Uprising** (×2)
 *Place a Peasant token on every region except The Barrens.*
 While this card remains in play: each Peasant token on the board increases the Resistance of its region by 1.
 
 ---
 
-**Populist Rising** [Discard] (×4)
+**Plunged into Chaos** [Discard] (×4)
 *Each player immediately scores 1 VP for each Peasant token they have claimed. The player who has claimed the most Peasant tokens scores an additional 3 VP. Claimed Peasant tokens are not discarded.*
 
 ---
 
-**Diplomatic Envoy** (×1)
+**Road Wardens** (×1)
 *Place a Hero token on 3 different Populous regions.*
 During the Resolve World Cards step: the player with the lowest Threat removes 1 Hero token from the board.
 
 ---
 
-**The Hunt** (×1)
+**Ratmen Scavengers** (×1)
 *Place a Ratmen token on The Barrens and Pelascos.*
 During the Resolve World Cards step: the player with the lowest Threat places a Ratmen token on any region containing at least 1 Chaos Stone token. If no Chaos Stone tokens are on the board, do nothing.
 
 ---
 
-**The Exodus** ☄ (×1)
+**High Mage Aids Mittelreich** ☄ (×1)
 *Place an Event token on any region.*
 During the Resolve World Cards step: remove all Cultists from each region containing at least 1 Event token (they return to their owners' stockpiles). Then move all Event tokens on the board to the region with the most corruption tokens.
 
 ---
 
-**Grand Muster** [Discard] (×1)
+**The Crusade is Come** [Discard] (×1)
 *Place a Peasant token on 2 different regions, then a Hero token on 2 different regions, then a Noble token on 2 different regions.*
 
 ---
 
-**Ratmen's Price** (×1)
+**The Rat God's Due** (×1)
 *Place a Ratmen token on Normagne and Mittelreich, OR on Almerida and Toscavar.*
 While this card remains in play: only 1 Chaos card may be played in any region containing 1 or more Ratmen tokens.
 
 ---
 
-**Cleansing Wave** ☄ (×1)
+**The Grail is Found** ☄ (×1)
 *Place an Event token on Normagne and an Event token on a region adjacent to Normagne.*
 During the Resolve World Cards step: remove all corruption tokens from each region containing at least 1 Event token.
 
 ---
 
-**Forward Scouts** [Discard] (×2)
+**Up From the Undercity** [Discard] (×2)
 *Place a Ratmen token on any region (or a region adjacent to a region) that contains 1 or more Chaos Stone tokens. If there are no Chaos Stone tokens on the board, do nothing.*
 
 ---
 
-**The Exchange** (×1)
+**Chaos Stone Discovery** (×1)
 *Place 2 Chaos Stone tokens on any region.*
 During the Resolve World Cards step: each player with at least 1 figure on a region containing at least 1 Chaos Stone token draws 1 Chaos card.
 
 ---
 
-**Noble Scrutiny** (×1)
+**Witch Hunters** (×1)
 *Place a Hero token on Normagne, Mittelreich, and Almerida.*
 During the Resolve World Cards step: in each region containing a Hero token, the player with the greatest Threat removes 1 of their corruption tokens from that region, if they have one there.
 

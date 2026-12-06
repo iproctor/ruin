@@ -146,9 +146,9 @@ export function cardSlotsAvailable(state: GameState, regionId: RegionId): number
   const region = state.regions[regionId]!;
   if (isRuined(region)) return 0;
 
-  // Ratmen's Price: regions with Ratmen tokens have only 1 slot
-  const ratmensPriceActive = isWorldCardActive(state, 'ratmens_price');
-  const maxSlots = (ratmensPriceActive && region.tokens.includes('ratmen')) ? 1 : 2;
+  // The Rat God's Due: regions with Ratmen tokens have only 1 slot
+  const ratGodsDueActive = isWorldCardActive(state, 'the_rat_gods_due');
+  const maxSlots = (ratGodsDueActive && region.tokens.includes('ratmen')) ? 1 : 2;
 
   const cards = region.chaosCards;
   let filled = 0;

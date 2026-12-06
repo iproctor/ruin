@@ -13,35 +13,35 @@ export function getWorldChoiceRegions(state: GameState, cardId: string): RegionI
   const notRuined = REGION_ORDER.filter(r => state.regions[r]!.ruinationCardIndex === null);
 
   switch (cardId) {
-    case 'normagne_heir':
+    case 'normagne_knights':
       // Hero already placed on Normagne; choose any other region
       return notRuined.filter(r => r !== 'normagne');
 
-    case 'mittelreich_diplomacy':
+    case 'electors_sue_for_peace':
       // Event already placed on Mittelreich; choose any other region
       return notRuined.filter(r => r !== 'mittelreich');
 
-    case 'cleansing_wave':
+    case 'the_grail_is_found':
       // Event already placed on Normagne; choose an adjacent region
       return (ADJACENCY['normagne'] ?? []).filter(r => state.regions[r]?.ruinationCardIndex === null) as RegionId[];
 
-    case 'forward_scouts':
+    case 'up_from_the_undercity':
       // Region with chaos_stone, or adjacent to one
       return notRuined.filter(r =>
         state.regions[r]!.tokens.includes('chaos_stone') ||
         (ADJACENCY[r] ?? []).some(adj => state.regions[adj]!.tokens.includes('chaos_stone'))
       );
 
-    case 'northern_heir':
+    case 'dwarf_trollslayers':
       // Persistent effect placement: Hero on a region that already has a Hero
       return notRuined;
 
-    case 'diplomatic_envoy':
+    case 'road_wardens':
       // 3 different Populous regions
       return notRuined.filter(r => REGIONS[r].populous);
 
     default:
-      // great_exorcism, the_exchange, etc. — any non-ruined region
+      // high_mage_aids_mittelreich, chaos_stone_discovery, etc. — any non-ruined region
       return notRuined;
   }
 }
@@ -51,7 +51,7 @@ export function getWorldChoiceRegions(state: GameState, cardId: string): RegionI
  *  Otherwise, fully resolves and advances to the draw phase. */
 export function resolveWorldPhase(state: GameState): { state: GameState; log: GameLog } {
   const log = new GameLog();
-  // Clear previous round's (or accelerating_doom's) discard card via event so
+  // Clear previous round's (or the_kaisers_decree's) discard card via event so
   // event-sourcing replay stays identical even on double-draw world phases.
   let s: GameState = state.worldTrack.discardCard !== null
     ? log.apply(state, {
@@ -103,7 +103,7 @@ export function resolveWorldPhase(state: GameState): { state: GameState; log: Ga
     // Verify there are actually valid choices (regions may all be ruined).
     // If not, skip the choice and auto-resolve.
     const choiceRegions = getWorldChoiceRegions(s, cardId!);
-    const isPairCard = cardId === 'northern_heir' || cardId === 'ratmens_price';
+    const isPairCard = cardId === 'dwarf_trollslayers' || cardId === 'the_rat_gods_due';
     if (!isPairCard && choiceRegions.length === 0) {
       // No valid regions — skip choice, place card and move on
       s = placeOnTrackOrDiscard(s, cardId!, log);
@@ -127,7 +127,7 @@ export function resolveWorldPhase(state: GameState): { state: GameState; log: Ga
 
   // Place card on track (or discard)
   s = placeOnTrackOrDiscard(s, cardId!, log);
-  if (cardId === 'accelerating_doom') {
+  if (cardId === 'the_kaisers_decree') {
     // Draw a second World card immediately — autoAdvance re-runs resolveWorldPhase.
     s = { ...s, phase: 'world', pendingAction: null };
   } else {
@@ -173,7 +173,7 @@ export function applyCompanionWorldPick(
 
   if (result.needsChoice) {
     const choiceRegions = getWorldChoiceRegions(s, cardId);
-    const isPairCard = cardId === 'northern_heir' || cardId === 'ratmens_price';
+    const isPairCard = cardId === 'dwarf_trollslayers' || cardId === 'the_rat_gods_due';
     if (!isPairCard && choiceRegions.length === 0) {
       s = placeOnTrackOrDiscard(s, cardId, log);
       s = advanceToDrawPhase(s);
@@ -193,7 +193,7 @@ export function applyCompanionWorldPick(
   }
 
   s = placeOnTrackOrDiscard(s, cardId, log);
-  if (cardId === 'accelerating_doom') {
+  if (cardId === 'the_kaisers_decree') {
     s = { ...s, phase: 'world', pendingAction: null };
   } else {
     s = advanceToDrawPhase(s);
@@ -213,7 +213,7 @@ export function applyWorldChoice(state: GameState, action: WorldChoiceAction): {
   s = result.state;
 
   s = placeOnTrackOrDiscard(s, cardId, log);
-  if (cardId === 'accelerating_doom') {
+  if (cardId === 'the_kaisers_decree') {
     s = { ...s, phase: 'world', pendingAction: null };
   } else {
     s = advanceToDrawPhase(s);
@@ -261,15 +261,15 @@ function validateWorldChoice(state: GameState, cardId: string, choices: Record<s
   };
 
   switch (cardId) {
-    case 'chaos_storm':
+    case 'meteor_showers':
       requireRegionsArray('regions', 3);
       return;
 
-    case 'diplomatic_envoy':
+    case 'road_wardens':
       requireRegionsArray('regions', 3);
       return;
 
-    case 'grand_muster': {
+    case 'the_crusade_is_come': {
       // Three buckets share a single pool of allowed regions and must be
       // disjoint, so cap them sequentially — matches the slicing in
       // legalActions.ts (peasants take first 2, heroes next 2, nobles next 2).
@@ -287,8 +287,8 @@ function validateWorldChoice(state: GameState, cardId: string, choices: Record<s
       return;
     }
 
-    case 'northern_heir':
-    case 'ratmens_price': {
+    case 'dwarf_trollslayers':
+    case 'the_rat_gods_due': {
       const pair = choices['pair'];
       if (pair !== 'ab' && pair !== 'cd') {
         throw new Error(`world_choice/${cardId}: "pair" must be "ab" or "cd"`);
@@ -296,12 +296,12 @@ function validateWorldChoice(state: GameState, cardId: string, choices: Record<s
       return;
     }
 
-    case 'normagne_heir':
-    case 'mittelreich_diplomacy':
-    case 'great_exorcism':
-    case 'cleansing_wave':
-    case 'forward_scouts':
-    case 'the_exchange':
+    case 'normagne_knights':
+    case 'electors_sue_for_peace':
+    case 'high_mage_aids_mittelreich':
+    case 'the_grail_is_found':
+    case 'up_from_the_undercity':
+    case 'chaos_stone_discovery':
       requireRegionId('regionId');
       return;
 
@@ -362,7 +362,7 @@ function applyWorldCardImmediate(
   let s = state;
 
   switch (cardId) {
-    case 'eastern_armistice': {
+    case 'dark_elf_corsairs': {
       // Place Event on Almerida, Normagne, Norrsund
       for (const r of ['almerida', 'normagne', 'norrsund'] as RegionId[]) {
         s = addTokenIfAvailable(s, r, 'event', log);
@@ -370,22 +370,22 @@ function applyWorldCardImmediate(
       return { state: s, needsChoice: false };
     }
 
-    case 'chaos_storm': {
+    case 'meteor_showers': {
       return { state: s, needsChoice: true }; // choose 3 regions for Chaos Stone
     }
 
-    case 'grand_muster': {
+    case 'the_crusade_is_come': {
       return { state: s, needsChoice: true }; // choose regions for all three token types
     }
 
-    case 'accelerating_doom': {
+    case 'the_kaisers_decree': {
       // Draw another card immediately — caller handles this by re-running resolveWorldPhase
-      log.emit({ type: 'world_card_effect', subtype: 'accelerating_doom' });
+      log.emit({ type: 'world_card_effect', subtype: 'the_kaisers_decree' });
       s = { ...s, phase: 'world' };
       return { state: s, needsChoice: false };
     }
 
-    case 'raise_the_militia': {
+    case 'peasant_uprising': {
       // Place Peasant on every region except The Barrens
       for (const r of REGION_ORDER.filter(id => id !== 'the_barrens')) {
         s = addTokenIfAvailable(s, r, 'peasant', log);
@@ -393,7 +393,7 @@ function applyWorldCardImmediate(
       return { state: s, needsChoice: false };
     }
 
-    case 'peasant_harvest': {
+    case 'plunged_into_chaos': {
       // Score 1 VP per claimed Peasant; +3 VP for most
       let maxClaimed = 0;
       for (const p of s.activePowers) {
@@ -404,42 +404,42 @@ function applyWorldCardImmediate(
         let vp = claimed;
         if (claimed === maxClaimed && maxClaimed > 0) vp += 3;
         if (vp > 0) {
-          s = log.apply(s, { type: 'world_card_effect', subtype: 'peasant_harvest', power: p, vp, claimed });
+          s = log.apply(s, { type: 'world_card_effect', subtype: 'plunged_into_chaos', power: p, vp, claimed });
         }
       }
       return { state: s, needsChoice: false };
     }
 
-    case 'diplomatic_envoy': {
+    case 'road_wardens': {
       // Place Noble on 3 different regions — choice required
       return { state: s, needsChoice: true };
     }
 
-    case 'normagne_heir': {
+    case 'normagne_knights': {
       // Hero on Normagne + one other region
       s = addTokenIfAvailable(s, 'normagne', 'hero', log);
       return { state: s, needsChoice: true }; // choose the second region
     }
 
-    case 'northern_heir': {
+    case 'dwarf_trollslayers': {
       // Hero on (Norrsund+Volensk) OR (Talvimaa+Mittelreich) — choice required
       return { state: s, needsChoice: true };
     }
 
-    case 'mittelreich_diplomacy': {
+    case 'electors_sue_for_peace': {
       // Event on Mittelreich + one other — choice required
       s = addTokenIfAvailable(s, 'mittelreich', 'event', log);
       return { state: s, needsChoice: true };
     }
 
-    case 'the_chokepoint': {
+    case 'orcs_invade': {
       for (const r of ['the_barrens', 'mittelreich', 'toscavar'] as RegionId[]) {
         s = addTokenIfAvailable(s, r, 'event', log);
       }
       return { state: s, needsChoice: false };
     }
 
-    case 'central_overpopulation': {
+    case 'norse_reavers': {
       for (const r of ['normagne', 'mittelreich', 'toscavar'] as RegionId[]) {
         s = addTokenIfAvailable(s, r, 'event', log);
       }
@@ -449,28 +449,28 @@ function applyWorldCardImmediate(
       return { state: s, needsChoice: false };
     }
 
-    case 'great_exorcism': {
+    case 'high_mage_aids_mittelreich': {
       return { state: s, needsChoice: true }; // choose which region gets Event token
     }
 
-    case 'ratmens_price': {
+    case 'the_rat_gods_due': {
       return { state: s, needsChoice: true }; // choose pair: (Normagne+Mittelreich) or (Almerida+Toscavar)
     }
 
-    case 'cleansing_wave': {
+    case 'the_grail_is_found': {
       // Event on Normagne + adjacent region — Normagne is fixed, adjacent choice needed
       s = addTokenIfAvailable(s, 'normagne', 'event', log);
       return { state: s, needsChoice: true };
     }
 
-    case 'chaos_countermeasures': {
+    case 'ratmen_scavengers': {
       for (const r of ['the_barrens', 'pelascos'] as RegionId[]) {
         s = addTokenIfAvailable(s, r, 'ratmen', log);
       }
       return { state: s, needsChoice: false };
     }
 
-    case 'forward_scouts': {
+    case 'up_from_the_undercity': {
       // Place Ratmen on a non-ruined region (or adjacent) with Chaos Stone
       const eligible = REGION_ORDER.filter(r =>
         !isRuined(s.regions[r]!) && (
@@ -485,11 +485,11 @@ function applyWorldCardImmediate(
       return { state: s, needsChoice: true };
     }
 
-    case 'the_exchange': {
+    case 'chaos_stone_discovery': {
       return { state: s, needsChoice: true }; // choose region for 2 Chaos Stones
     }
 
-    case 'noble_scrutiny': {
+    case 'witch_hunters': {
       for (const r of ['normagne', 'mittelreich', 'almerida'] as RegionId[]) {
         s = addTokenIfAvailable(s, r, 'hero', log);
       }
@@ -516,13 +516,13 @@ function applyWorldCardChoice(
   const logChoice = (desc: string) => log.emit({ type: 'world_card_choice', cardId, cardName, description: desc });
 
   switch (cardId) {
-    case 'chaos_storm': {
+    case 'meteor_showers': {
       const regs = (choices['regions'] as RegionId[]) ?? [];
       logChoice(`Chaos Stones → ${rlist(regs)}`);
       for (const r of regs) if (r) s = addTokenIfAvailable(s, r, 'chaos_stone', log);
       break;
     }
-    case 'grand_muster': {
+    case 'the_crusade_is_come': {
       const { peasantRegions, heroRegions, nobleRegions } = choices as Record<string, RegionId[]>;
       const parts: string[] = [];
       if (peasantRegions?.length) parts.push(`Peasants → ${rlist(peasantRegions)}`);
@@ -534,58 +534,58 @@ function applyWorldCardChoice(
       for (const r of nobleRegions ?? []) s = addTokenIfAvailable(s, r, 'noble', log);
       break;
     }
-    case 'normagne_heir': {
+    case 'normagne_knights': {
       const regionId = choices['regionId'] as RegionId;
       logChoice(`Hero → ${rname(regionId)}`);
       s = addTokenIfAvailable(s, regionId, 'hero', log);
       break;
     }
-    case 'northern_heir': {
+    case 'dwarf_trollslayers': {
       const pair = choices['pair'] as 'ab' | 'cd';
       const regions: RegionId[] = pair === 'ab' ? ['norrsund', 'volensk'] : ['talvimaa', 'mittelreich'];
       logChoice(`Heroes → ${rlist(regions)}`);
       for (const r of regions) s = addTokenIfAvailable(s, r, 'hero', log);
       break;
     }
-    case 'mittelreich_diplomacy': {
+    case 'electors_sue_for_peace': {
       const regionId = choices['regionId'] as RegionId;
       logChoice(`Event → ${rname(regionId)}`);
       s = addTokenIfAvailable(s, regionId, 'event', log);
       break;
     }
-    case 'great_exorcism': {
+    case 'high_mage_aids_mittelreich': {
       const regionId = choices['regionId'] as RegionId;
       logChoice(`Event → ${rname(regionId)}`);
       s = addTokenIfAvailable(s, regionId, 'event', log);
       break;
     }
-    case 'ratmens_price': {
+    case 'the_rat_gods_due': {
       const pair = choices['pair'] as 'ab' | 'cd';
       const regions: RegionId[] = pair === 'ab' ? ['normagne', 'mittelreich'] : ['almerida', 'toscavar'];
       logChoice(`Ratmen → ${rlist(regions)}`);
       for (const r of regions) s = addTokenIfAvailable(s, r, 'ratmen', log);
       break;
     }
-    case 'cleansing_wave': {
+    case 'the_grail_is_found': {
       const regionId = choices['regionId'] as RegionId;
       logChoice(`Event → ${rname(regionId)} (adjacent to Normagne)`);
       s = addTokenIfAvailable(s, regionId, 'event', log);
       break;
     }
-    case 'forward_scouts': {
+    case 'up_from_the_undercity': {
       const regionId = choices['regionId'] as RegionId;
       logChoice(`Ratmen → ${rname(regionId)}`);
       s = addTokenIfAvailable(s, regionId, 'ratmen', log);
       break;
     }
-    case 'the_exchange': {
+    case 'chaos_stone_discovery': {
       const regionId = choices['regionId'] as RegionId;
       logChoice(`2× Chaos Stone → ${rname(regionId)}`);
       s = addTokenIfAvailable(s, regionId, 'chaos_stone', log);
       s = addTokenIfAvailable(s, regionId, 'chaos_stone', log);
       break;
     }
-    case 'diplomatic_envoy': {
+    case 'road_wardens': {
       const regions = choices['regions'] as RegionId[];
       logChoice(`Heroes → ${rlist(regions)}`);
       for (const r of regions) s = addTokenIfAvailable(s, r, 'hero', log);

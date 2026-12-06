@@ -55,15 +55,36 @@ const LEGACY_DELETED_WORLD_CARD_IDS = [
   'heroes_of_order',
   'peasant_prosperity',
   'purchased_title',
-  'ratmen_incursion',    // replaced by ratmens_price — aliased below
+  'ratmen_incursion',    // replaced by the_rat_gods_due — aliased below
 ];
+// Current id → the legacy id whose feature slot it occupies. The Dec 2026
+// rename to the original card titles changed every id (and so the sort
+// order); slots stay keyed by the pre-rename ids so trained models still load.
 const WORLD_CARD_ALIAS: Record<string, string> = {
-  ratmens_price: 'ratmen_incursion',
+  the_rat_gods_due: 'ratmen_incursion',
+  normagne_knights: 'normagne_heir',
+  dark_elf_corsairs: 'eastern_armistice',
+  dwarf_trollslayers: 'northern_heir',
+  electors_sue_for_peace: 'mittelreich_diplomacy',
+  the_kaisers_decree: 'accelerating_doom',
+  orcs_invade: 'the_chokepoint',
+  meteor_showers: 'chaos_storm',
+  norse_reavers: 'central_overpopulation',
+  peasant_uprising: 'raise_the_militia',
+  plunged_into_chaos: 'peasant_harvest',
+  road_wardens: 'diplomatic_envoy',
+  ratmen_scavengers: 'chaos_countermeasures',
+  high_mage_aids_mittelreich: 'great_exorcism',
+  the_crusade_is_come: 'grand_muster',
+  the_grail_is_found: 'cleansing_wave',
+  up_from_the_undercity: 'forward_scouts',
+  chaos_stone_discovery: 'the_exchange',
+  witch_hunters: 'noble_scrutiny',
 };
-const WORLD_CARD_IDS = [
-  ...WORLD_CARDS.map(w => w.id).filter(id => !(id in WORLD_CARD_ALIAS)),
+const WORLD_CARD_IDS = [...new Set([
+  ...WORLD_CARDS.map(w => WORLD_CARD_ALIAS[w.id] ?? w.id),
   ...LEGACY_DELETED_WORLD_CARD_IDS,
-].sort();
+])].sort();
 
 const CHAOS_CARD_INDEX = new Map(CHAOS_CARD_IDS.map((id, i) => [id, i]));
 const UPGRADE_INDEX = new Map(UPGRADE_IDS.map((id, i) => [id, i]));
@@ -324,9 +345,9 @@ export function extractFeaturesInto(state: GameState, viewpoint: Power, out: Flo
     }
   }
 
-  const chokepointActive = isWorldCardActive(state, 'the_chokepoint');
-  const diplomacyActive = isWorldCardActive(state, 'mittelreich_diplomacy');
-  const raiseMilitiaActive = isWorldCardActive(state, 'raise_the_militia');
+  const orcsInvadeActive = isWorldCardActive(state, 'orcs_invade');
+  const electorsPeaceActive = isWorldCardActive(state, 'electors_sue_for_peace');
+  const peasantUprisingActive = isWorldCardActive(state, 'peasant_uprising');
 
   // ── Single pass over active powers' followers into per-region buckets ───
   for (let ri = 0; ri < 9; ri++) _regFigs[ri]!.length = 0;
@@ -458,7 +479,7 @@ export function extractFeaturesInto(state: GameState, viewpoint: Power, out: Flo
     // Resistance (matches calcResistance in corruption.ts)
     let res = region.baseValue - _tokCounts[tBase + 4]!;
     if (!changer) res -= 2 * _pandemicCopies[ri]!;
-    if (raiseMilitiaActive) res += _tokCounts[tBase + 0]!;
+    if (peasantUprisingActive) res += _tokCounts[tBase + 0]!;
     if (res < 0) res = 0;
     _resistance[ri] = res;
 
@@ -530,7 +551,7 @@ export function extractFeaturesInto(state: GameState, viewpoint: Power, out: Flo
         if (pi === 0) {
           if (battleIdx > ri) continue;
           if (phaseBattle && hasAlready && alreadyDac.includes(r)) continue;
-          if ((flags & F_ECSTASY) !== 0 || (diplomacyActive && hasEvent)) continue;
+          if ((flags & F_ECSTASY) !== 0 || (electorsPeaceActive && hasEvent)) continue;
 
           // Optimistic xarm DAC
           const fBase = (ri * 4 + 0) * 3;
@@ -567,7 +588,7 @@ export function extractFeaturesInto(state: GameState, viewpoint: Power, out: Flo
                 if (d < minEnemyDef) minEnemyDef = d;
               }
             }
-            if (chokepointActive && hasEvent && xarmDice > 1) xarmDice = 1;
+            if (orcsInvadeActive && hasEvent && xarmDice > 1) xarmDice = 1;
             if ((flags & F_BLOODY_REBIRTH) !== 0) xarmDice *= 2;
             if ((flags & F_WAR_FRENZY) !== 0) xarmDice += 2;
             if (xarmDice > 0 && minEnemyDef !== Infinity && xarmDice * HIT_RATE >= minEnemyDef) {
@@ -602,7 +623,7 @@ export function extractFeaturesInto(state: GameState, viewpoint: Power, out: Flo
           optCount++;
 
           // Expected DAC (battle attrition)
-          const noBattle = (flags & F_ECSTASY) !== 0 || (diplomacyActive && hasEvent);
+          const noBattle = (flags & F_ECSTASY) !== 0 || (electorsPeaceActive && hasEvent);
           const battleDone = phaseCorruption || (battleIdx > ri);
           if (noBattle || battleDone) {
             expCount++;
@@ -638,7 +659,7 @@ export function extractFeaturesInto(state: GameState, viewpoint: Power, out: Flo
                 _oppDice[ctrlPi]! += followerStats(owner, f.class, _upgraded[ownerPi * 3 + ci] === 1).attack;
               }
             }
-            const chokepoint = chokepointActive && hasEvent;
+            const chokepoint = orcsInvadeActive && hasEvent;
             let oppDice = 0;
             for (let op = 0; op < 4; op++) {
               if (op === pi) continue;

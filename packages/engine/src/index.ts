@@ -16,6 +16,7 @@ export type {
 } from './types.js';
 
 export { createInitialState } from './setup.js';
+export { migrateLegacyIds, LEGACY_WORLD_CARD_IDS } from './legacyIds.js';
 export type { GameConfig } from './setup.js';
 
 export { applyAction, applyActionForPreview, autoAdvance } from './reducers.js';

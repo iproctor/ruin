@@ -1,7 +1,7 @@
 import { Worker } from 'node:worker_threads';
 import { eq, and, asc, inArray, sql } from 'drizzle-orm';
 import { v4 as uuidv4 } from 'uuid';
-import { createInitialState, applyAction, applyActionForPreview, autoAdvance, getLegalActions, enumerateBattleHitStrategies, GameLog, maskEvents } from '@ruin/engine';
+import { createInitialState, migrateLegacyIds, applyAction, applyActionForPreview, autoAdvance, getLegalActions, enumerateBattleHitStrategies, GameLog, maskEvents } from '@ruin/engine';
 import type { GameState, Power, Action, PlayerType, GameEvent, CompanionOptions } from '@ruin/engine';
 import { greedyAction, MCTS_ACTION_KINDS } from '@ruin/ai';
 import { loadLearnedModelIfPresent } from '../scripts/load-model.js';
@@ -128,7 +128,7 @@ async function loadGameWithSeq(gameId: string): Promise<{ state: GameState; seq:
       .from(gameEvents)
       .where(eq(gameEvents.gameId, gameId));
     const seq = Number(seqRow?.maxSeq ?? -1) + 1;
-    return { state: row.state as unknown as GameState, seq };
+    return { state: migrateLegacyIds(row.state as unknown as GameState), seq };
   }, { isolationLevel: 'repeatable read' });
 }
 
@@ -334,7 +334,7 @@ export async function createGame(
 
 export async function getGame(gameId: string): Promise<GameState> {
   const row = await loadGameRow(gameId);
-  return row.state as unknown as GameState;
+  return migrateLegacyIds(row.state as unknown as GameState);
 }
 
 export async function applyPlayerAction(
@@ -413,7 +413,7 @@ export async function getGameState(
   viewingUserId: string | null,
 ): Promise<GameState> {
   const [row, playerMap] = await Promise.all([loadGameRow(gameId), loadPlayerMap(gameId)]);
-  const state = row.state as unknown as GameState;
+  const state = migrateLegacyIds(row.state as unknown as GameState);
   return maskStateForViewer(state, viewingUserId, playerMap);
 }
 
@@ -433,7 +433,7 @@ export async function getGameHistory(gameId: string): Promise<{
   ]);
 
   return {
-    events: eventRows.map(r => r.event as unknown as GameEvent),
+    events: eventRows.map(r => migrateLegacyIds(r.event as unknown as GameEvent)),
     chat: chat.map((m) => ({
       id: m.id,
       power: m.power,
@@ -1008,7 +1008,7 @@ export async function leaveActiveGame(gameId: string, userId: string): Promise<{
     .where(and(eq(gamePlayers.gameId, gameId), eq(gamePlayers.power, myRow.power)));
 
   // Update engine state so the engine runs the power as AI going forward.
-  const state = gameRow.state as unknown as GameState;
+  const state = migrateLegacyIds(gameRow.state as unknown as GameState);
   const powerKey = myRow.power as Power;
   const nextState: GameState = {
     ...state,

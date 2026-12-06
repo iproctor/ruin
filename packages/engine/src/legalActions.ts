@@ -19,8 +19,8 @@ import type { Rng } from './dice.js';
 const CLASS_IDX: Record<string, number> = { cultist: 0, warrior: 1, incarnation: 2 };
 const REGION_IDX: Record<string, number> = Object.fromEntries(REGION_ORDER.map((r, i) => [r, i]));
 
-const WORLD_THREE_REGION_CARDS = new Set(['chaos_storm']);
-const WORLD_PAIR_CHOICE_CARDS = new Set(['northern_heir', 'ratmens_price']);
+const WORLD_THREE_REGION_CARDS = new Set(['meteor_showers']);
+const WORLD_PAIR_CHOICE_CARDS = new Set(['dwarf_trollslayers', 'the_rat_gods_due']);
 
 /**
  * Returns all legal actions for the given power in the current game state.
@@ -177,8 +177,8 @@ export function getLegalActions(state: GameState, power: Power): Action[] {
         ];
       }
 
-      // diplomatic_envoy: place Noble on 3 different regions
-      if (cardId === 'diplomatic_envoy') {
+      // road_wardens: place Noble on 3 different regions
+      if (cardId === 'road_wardens') {
         const actions: WorldChoiceAction[] = [];
         for (let i = 0; i < regions.length; i++) {
           for (let j = i + 1; j < regions.length; j++) {
@@ -194,8 +194,8 @@ export function getLegalActions(state: GameState, power: Power): Action[] {
         return actions;
       }
 
-      // grand_muster: choose regions for peasants, heroes, and nobles (2 each)
-      if (cardId === 'grand_muster') {
+      // the_crusade_is_come: choose regions for peasants, heroes, and nobles (2 each)
+      if (cardId === 'the_crusade_is_come') {
         // Simple strategy: split regions across the three types
         const r = regions;
         const peasantRegions = r.slice(0, 2);
@@ -245,7 +245,7 @@ export function getLegalActions(state: GameState, power: Power): Action[] {
 
     case 'world_card_effect': {
       const cardId = state.pendingAction.context['cardId'] as string | undefined;
-      if (cardId === 'normagne_heir') {
+      if (cardId === 'normagne_knights') {
         const hand = state.powers[power]!.hand;
         const choices = [...new Set(hand)].map(discardId => ({
           kind: 'world_card_effect' as const,
@@ -260,7 +260,7 @@ export function getLegalActions(state: GameState, power: Power): Action[] {
           choices: { cardId: '?' },
         } satisfies WorldCardEffectAction];
       }
-      if (cardId === 'eastern_armistice') {
+      if (cardId === 'dark_elf_corsairs') {
         const regionId = state.pendingAction.context['regionId'] as RegionId | undefined;
         if (!regionId || !state.regions[regionId]) return [];
         return dedupFollowersForChoice(state, followersInRegion(state, regionId, power)).map(f => ({
@@ -398,7 +398,7 @@ function getSummoningActions(state: GameState, power: Power): Action[] {
   const legalRegions = legalPlacementRegions(state, power);
   const tenzenHasApprentices = power === 'tenzen' &&
     p.upgradesInPlay.includes('tenzen_apprentices_up');
-  const theExchangeActive = isWorldCardActive(state, 'the_exchange');
+  const chaosStoneDiscoveryActive = isWorldCardActive(state, 'chaos_stone_discovery');
 
   const freeRedeployArr = p.freeRedeployIds;
   const freeRedeploySet = freeRedeployArr && freeRedeployArr.length > 0 ? new Set(freeRedeployArr) : null;
@@ -454,7 +454,7 @@ function getSummoningActions(state: GameState, power: Power): Action[] {
 
     const autoCarryFromRuined = tenzenHasApprentices &&
       follower.class === 'cultist' &&
-      !theExchangeActive &&
+      !chaosStoneDiscoveryActive &&
       isRuined(state.regions[currentRegion]!) &&
       state.regions[currentRegion]!.tokens.includes('chaos_stone');
     for (let ri = 0; ri < legalRegions.length; ri++) {
@@ -464,7 +464,7 @@ function getSummoningActions(state: GameState, power: Power): Action[] {
       if (p.powerPoints < cost) continue;
       // Moving an upgraded Apprentice out of a ruined region with a Chaos Stone
       // into a non-ruined region strictly dominates leaving the stone behind
-      // (unless The Exchange is active). Bundling carry: true avoids an extra
+      // (unless Chaos Stone Discovery is active). Bundling carry: true avoids an extra
       // MCTS pause ply and lets leaf eval / round-end lookahead see the stone
       // arrive immediately.
       const carry = autoCarryFromRuined && !isRuined(state.regions[regionId]!) ? true : undefined;

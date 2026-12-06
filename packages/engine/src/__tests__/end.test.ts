@@ -266,32 +266,32 @@ describe('threat dial advancement', () => {
 // ─── World card persistent effects ───────────────────────────────────────────
 
 describe('world card persistent effects during end phase', () => {
-  test('Strategic Vanguard: players with figures on Normagne choose a card to discard', () => {
+  test('Normagne Knights: players with figures on Normagne choose a card to discard', () => {
     let s = makeState({ phase: 'end', pendingAction: null });
-    s = setWorldCard(s, 'normagne_heir');
+    s = setWorldCard(s, 'normagne_knights');
     s = placeFollower(s, 'xarm', 'cultist', 'normagne');
     s = giveCards(s, 'xarm', ['xarm_war_cry', 'xarm_war_frenzy']);
     const { state: pending } = resolveEndPhase(s);
     expect(pending.pendingAction?.actionKind).toBe('world_card_effect');
     expect(pending.pendingAction?.waitingFor).toBe('xarm');
-    expect(pending.pendingAction?.context.cardId).toBe('normagne_heir');
+    expect(pending.pendingAction?.context.cardId).toBe('normagne_knights');
 
     const { state, log } = applyAction(pending, {
       kind: 'world_card_effect',
       power: 'xarm',
-      cardId: 'normagne_heir',
+      cardId: 'normagne_knights',
       choices: { cardId: 'xarm_war_cry' },
     });
-    expect(log.entries.some(l => l.includes('Normagne Heir'))).toBe(true);
+    expect(log.entries.some(l => l.includes('Normagne Knights'))).toBe(true);
     expect(state.powers.xarm!.hand).not.toContain('xarm_war_cry');
     expect(state.powers.xarm!.hand).toContain('xarm_war_frenzy');
     expect(state.powers.xarm!.discardIds).toContain('xarm_war_cry');
   });
 
-  test('Strategic Vanguard queues each eligible player then resumes later world effects', () => {
+  test('Normagne Knights queues each eligible player then resumes later world effects', () => {
     let s = makeState({ phase: 'end', pendingAction: null });
-    s = setWorldCard(s, 'normagne_heir', 'slot1');
-    s = setWorldCard(s, 'diplomatic_envoy', 'slot2');
+    s = setWorldCard(s, 'normagne_knights', 'slot1');
+    s = setWorldCard(s, 'road_wardens', 'slot2');
     s = placeFollower(s, 'xarm', 'cultist', 'normagne');
     s = placeFollower(s, 'gormen', 'cultist', 'normagne');
     s = addToken(s, 'norrsund', 'hero');
@@ -304,7 +304,7 @@ describe('world card persistent effects during end phase', () => {
     const second = applyAction(first, {
       kind: 'world_card_effect',
       power: 'xarm',
-      cardId: 'normagne_heir',
+      cardId: 'normagne_knights',
       choices: { cardId: 'xarm_war_frenzy' },
     }).state;
     expect(second.pendingAction?.waitingFor).toBe('gormen');
@@ -313,7 +313,7 @@ describe('world card persistent effects during end phase', () => {
     const final = applyAction(second, {
       kind: 'world_card_effect',
       power: 'gormen',
-      cardId: 'normagne_heir',
+      cardId: 'normagne_knights',
       choices: { cardId: 'gormen_decay' },
     }).state;
     expect(final.pendingAction).toBeNull();
@@ -321,9 +321,9 @@ describe('world card persistent effects during end phase', () => {
     expect(final.regions.norrsund!.tokens).not.toContain('hero');
   });
 
-  test('Cleansing Wave: removes all corruption from event regions', () => {
+  test('The Grail is Found: removes all corruption from event regions', () => {
     let s = makeState({ phase: 'end', pendingAction: null });
-    s = setWorldCard(s, 'cleansing_wave');
+    s = setWorldCard(s, 'the_grail_is_found');
     s = addToken(s, 'norrsund', 'event');
     s = addCorruption(s, 'norrsund', 'gormen', 5);
     const { state } = resolveEndPhase(s);
@@ -332,7 +332,7 @@ describe('world card persistent effects during end phase', () => {
 
   test('Witch Hunters: highest-threat player removes 1 corruption from Hero regions', () => {
     let s = makeState({ phase: 'end', pendingAction: null });
-    s = setWorldCard(s, 'noble_scrutiny');
+    s = setWorldCard(s, 'witch_hunters');
     s = addToken(s, 'norrsund', 'hero');
     s = addCorruption(s, 'norrsund', 'xarm', 3);
     s = addCorruption(s, 'norrsund', 'gormen', 1);

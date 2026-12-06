@@ -55,10 +55,10 @@ describe('victory detection at end of resolveEndPhase', () => {
 
 // ─── World card persistent effects ───────────────────────────────────────────
 
-describe('northern_heir persistent effect (end phase)', () => {
+describe('dwarf_trollslayers persistent effect (end phase)', () => {
   test('places an additional Hero on a region that already has a Hero', () => {
     let s = endState();
-    s = setWorldCard(s, 'northern_heir');
+    s = setWorldCard(s, 'dwarf_trollslayers');
     s = addToken(s, 'norrsund', 'hero');
     const { state } = resolveEndPhase(s);
     const heroes = state.regions.norrsund!.tokens.filter(t => t === 'hero');
@@ -67,27 +67,27 @@ describe('northern_heir persistent effect (end phase)', () => {
 
   test('does nothing when no Hero tokens are on the board', () => {
     let s = endState();
-    s = setWorldCard(s, 'northern_heir');
+    s = setWorldCard(s, 'dwarf_trollslayers');
     // No heroes anywhere — should not crash
     const { state } = resolveEndPhase(s);
     expect(state.phase).not.toBe('completed');
   });
 });
 
-describe('diplomatic_envoy persistent effect (end phase)', () => {
+describe('road_wardens persistent effect (end phase)', () => {
   test('removes a Hero token from the first region that has one', () => {
     let s = endState();
-    s = setWorldCard(s, 'diplomatic_envoy');
+    s = setWorldCard(s, 'road_wardens');
     s = addToken(s, 'norrsund', 'hero');
     const { state } = resolveEndPhase(s);
     expect(state.regions.norrsund!.tokens.filter(t => t === 'hero').length).toBe(0);
   });
 });
 
-describe('chaos_countermeasures persistent effect (end phase)', () => {
+describe('ratmen_scavengers persistent effect (end phase)', () => {
   test('places a Ratmen on the first region containing a Chaos Stone', () => {
     let s = endState();
-    s = setWorldCard(s, 'chaos_countermeasures');
+    s = setWorldCard(s, 'ratmen_scavengers');
     s = addToken(s, 'volensk', 'chaos_stone');
     const { state } = resolveEndPhase(s);
     expect(state.regions.volensk!.tokens).toContain('ratmen');
@@ -95,7 +95,7 @@ describe('chaos_countermeasures persistent effect (end phase)', () => {
 
   test('does nothing when no Chaos Stones are on the board', () => {
     let s = endState();
-    s = setWorldCard(s, 'chaos_countermeasures');
+    s = setWorldCard(s, 'ratmen_scavengers');
     const { state } = resolveEndPhase(s);
     // No crash, no ratmen placed
     for (const r of Object.values(state.regions)) {
@@ -104,10 +104,10 @@ describe('chaos_countermeasures persistent effect (end phase)', () => {
   });
 });
 
-describe('great_exorcism persistent effect (end phase)', () => {
+describe('high_mage_aids_mittelreich persistent effect (end phase)', () => {
   test('removes figures from event regions and moves events to most-corrupt region', () => {
     let s = endState();
-    s = setWorldCard(s, 'great_exorcism');
+    s = setWorldCard(s, 'high_mage_aids_mittelreich');
     // norrsund has an event token and an xarm cultist
     s = addToken(s, 'norrsund', 'event');
     s = placeFollower(s, 'xarm', 'cultist', 'norrsund');
@@ -116,7 +116,7 @@ describe('great_exorcism persistent effect (end phase)', () => {
     const { state, log } = resolveEndPhase(s);
     // Figure removed from norrsund
     expect(followersInRegion(state, 'norrsund').filter(f => f.power === 'xarm').length).toBe(0);
-    expect(log.entries.some(l => l.includes('Great Exorcism') && l.includes('Norrsund'))).toBe(true);
+    expect(log.entries.some(l => l.includes('High Mage Aids Mittelreich') && l.includes('Norrsund'))).toBe(true);
     // Event token moved away from norrsund
     expect(state.regions.norrsund!.tokens).not.toContain('event');
     // Event now in most-corrupt region
@@ -124,30 +124,30 @@ describe('great_exorcism persistent effect (end phase)', () => {
   });
 });
 
-describe('central_overpopulation persistent effect (end phase)', () => {
+describe('norse_reavers persistent effect (end phase)', () => {
   test('removes a Peasant from each region containing an Event token', () => {
     let s = endState();
-    s = setWorldCard(s, 'central_overpopulation');
+    s = setWorldCard(s, 'norse_reavers');
     s = addToken(s, 'norrsund', 'event');
     s = addToken(s, 'norrsund', 'peasant');
     const { state, log } = resolveEndPhase(s);
     expect(state.regions.norrsund!.tokens).not.toContain('peasant');
-    expect(log.entries.some(l => l.includes('Central Overpopulation'))).toBe(true);
+    expect(log.entries.some(l => l.includes('Norse Reavers'))).toBe(true);
   });
 
   test('does not remove Peasant from regions without an Event token', () => {
     let s = endState();
-    s = setWorldCard(s, 'central_overpopulation');
+    s = setWorldCard(s, 'norse_reavers');
     s = addToken(s, 'norrsund', 'peasant'); // no event token
     const { state } = resolveEndPhase(s);
     expect(state.regions.norrsund!.tokens).toContain('peasant');
   });
 });
 
-describe('the_exchange persistent effect (end phase)', () => {
+describe('chaos_stone_discovery persistent effect (end phase)', () => {
   test('power with figure in Chaos Stone region draws a card', () => {
     let s = endState();
-    s = setWorldCard(s, 'the_exchange');
+    s = setWorldCard(s, 'chaos_stone_discovery');
     s = addToken(s, 'norrsund', 'chaos_stone');
     s = placeFollower(s, 'xarm', 'cultist', 'norrsund');
     s = giveInDeck(s, 'xarm', ['xarm_war_frenzy']);
@@ -158,7 +158,7 @@ describe('the_exchange persistent effect (end phase)', () => {
 
   test('draws from reshuffled discard when deck is empty', () => {
     let s = endState();
-    s = setWorldCard(s, 'the_exchange');
+    s = setWorldCard(s, 'chaos_stone_discovery');
     s = addToken(s, 'norrsund', 'chaos_stone');
     s = placeFollower(s, 'xarm', 'cultist', 'norrsund');
     // Empty deck, card in discard
@@ -177,7 +177,7 @@ describe('the_exchange persistent effect (end phase)', () => {
 
   test('no draw for power without figure in any Chaos Stone region', () => {
     let s = endState();
-    s = setWorldCard(s, 'the_exchange');
+    s = setWorldCard(s, 'chaos_stone_discovery');
     s = addToken(s, 'norrsund', 'chaos_stone');
     // lasha has no figure in norrsund
     s = giveInDeck(s, 'lasha', ['lasha_narcotic_musk']);

@@ -197,15 +197,15 @@ describe('Wave 2 Audit Regression Tests', () => {
     let s2 = makeState({
       phase: 'world',
       pendingAction: null,
-      worldDeck: ['the_chokepoint'], // comet card
-      worldTrack: { slot1: 'eastern_armistice', slot2: 'raise_the_militia', discardCard: null },
+      worldDeck: ['orcs_invade'], // comet card
+      worldTrack: { slot1: 'dark_elf_corsairs', slot2: 'peasant_uprising', discardCard: null },
     });
     const { state: postComet } = resolveWorldPhase(s2);
-    expect(postComet.worldTrack.slot1).toBe('the_chokepoint');
-    expect(postComet.worldTrack.slot2).toBe('raise_the_militia');
+    expect(postComet.worldTrack.slot1).toBe('orcs_invade');
+    expect(postComet.worldTrack.slot2).toBe('peasant_uprising');
 
     // Lasha remove_world_tokens (count=2) with only 1 token on board finishes cleanly without soft-lock
-    let s3 = makeState({ phase: 'end', pendingAction: null, worldDeck: ['raise_the_militia'] });
+    let s3 = makeState({ phase: 'end', pendingAction: null, worldDeck: ['peasant_uprising'] });
     s3 = addToken(s3, 'norrsund', 'peasant');
     s3 = {
       ...s3,
