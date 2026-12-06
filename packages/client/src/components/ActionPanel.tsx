@@ -1120,12 +1120,15 @@ function PhaseShiftPanel({
   );
   const validDests = ALL_REGIONS.filter(r => r !== regionId);
 
-  // Show carry option when teleporting a tenzen cultist from a chaos-stone region with apprentices
+  // Show carry option when teleporting a tenzen cultist from a chaos-stone region
+  // with apprentices into a non-ruined region (world tokens cannot be placed on ruined regions).
   const selectedFig = chosenFig ? moveable.find(f => f.id === chosenFig) : null;
+  const destRuined = chosenRegion !== null && state.regions[chosenRegion]!.ruinationCardIndex !== null;
   const canCarry = selectedFig !== null && selectedFig !== undefined &&
     selectedFig.power === 'tenzen' && selectedFig.class === 'cultist' &&
     state.powers['tenzen']?.upgradesInPlay.includes('tenzen_apprentices_up') &&
-    state.regions[regionId]!.tokens.includes('chaos_stone');
+    state.regions[regionId]!.tokens.includes('chaos_stone') &&
+    !destRuined;
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: '0.4rem' }}>

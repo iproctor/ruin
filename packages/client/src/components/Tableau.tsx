@@ -160,7 +160,10 @@ function cardName(cardId: string): string {
 }
 
 function pendingLabel(action: Action): string {
-  if (action.kind === 'summoning_summon_figure') return `${followerName(action.power, action.followerId)} → ${regionName(action.toRegion)}`;
+  if (action.kind === 'summoning_summon_figure') {
+    const stone = action.carry === true ? ' (+ Chaos Stone)' : '';
+    return `${followerName(action.power, action.followerId)} → ${regionName(action.toRegion)}${stone}`;
+  }
   if (action.kind === 'summoning_play_card') return `${cardName(action.cardId)} → ${regionName(action.toRegion)}`;
   if (action.kind === 'card_on_play_choice') return `${cardName(action.cardId)} → ${regionName(action.regionId)}`;
   if (action.kind === 'world_card_effect' || action.kind === 'world_choice') return cardName(action.cardId);

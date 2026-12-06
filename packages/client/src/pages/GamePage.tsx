@@ -531,9 +531,16 @@ function GameInner({ gameId, myPowers, players, isMultiplayer }: GameInnerProps)
           && rep.protected === dragged.protected
           && (rep.controlledBy ?? rep.power) === (dragged.controlledBy ?? dragged.power);
       });
-      if (!match) return;
+      if (!match || match.kind !== 'summoning_summon_figure') return;
 
-      setPendingAction(match as Action);
+      // Strip any AI-bundled `carry` (e.g. autoCarryFromRuined in getLegalActions)
+      // so human players are always offered the Carry / Leave choice.
+      setPendingAction({
+        kind: 'summoning_summon_figure',
+        power: match.power,
+        followerId: match.followerId,
+        toRegion: match.toRegion,
+      });
     } else if (drag.kind === 'hand_card') {
       const region = displayState.regions[dropRegion]!;
       const slotIndex = region.chaosCards[0] === null ? 0 : 1;
