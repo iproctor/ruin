@@ -1033,7 +1033,7 @@ elif promote:
     verdict = 'PROMOTE'
 elif power == 'xarm' and delta < -revert_thr:
     verdict = 'REVERT'
-elif power == 'lasha' and delta < -0.05:
+elif power == 'lasha' and (delta < -0.05 or (delta < -0.025 and delta_dial < -0.15)):
     verdict = 'REVERT'
 elif power == 'lasha' and (
     (delta < -revert_thr and delta_dial < -0.08)
@@ -1206,6 +1206,16 @@ print(f'[baseline] reused {agg[\"games\"]}-game h2h aggregate as new baseline')
         echo "[iter $ITER] ref set updated — baseline archived as iter ${BL_ITER:-?}, reused ${PROMOTED_POWERS[0]} h2h aggregate as new baseline" | tee -a "$LOG_FILE"
       else
         echo "[iter $ITER] ref set updated — baseline archived as iter ${BL_ITER:-?}, will recalibrate next cycle" | tee -a "$LOG_FILE"
+      fi
+    elif [ -f "$REF_BASELINE_FILE" ]; then
+      # If 3 consecutive H2H cycles pass with 0 promotions against the same
+      # baseline, refresh it so a noisy +2σ baseline draw (e.g. xarm 36.8%)
+      # cannot permanently deadlock promotions.
+      BL_ITER=$(python3 -c "import json,sys; print(int(json.load(open(sys.argv[1])).get('iter', 0)))" "$REF_BASELINE_FILE" 2>/dev/null || echo "$ITER")
+      if [ $((ITER - BL_ITER)) -ge $((H2H_EVERY_N * 2)) ]; then
+        cp "$REF_BASELINE_FILE" "$DATA_DIR/ref_baseline_iter_$(printf '%04d' "$BL_ITER").json"
+        rm -f "$REF_BASELINE_FILE"
+        echo "[iter $ITER] 3 quiet H2H cycles on iter ${BL_ITER} baseline — archiving & scheduling fresh baseline next cycle" | tee -a "$LOG_FILE"
       fi
     fi
 
