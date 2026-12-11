@@ -182,14 +182,13 @@ function finalizeEndPhase(
     return { state: s, log };
   }
 
-  // Advance to next round
+  // Advance to next round (apply via log so round_start resets per-round region tracking identically in live & replay)
+  s = log.apply(s, { type: 'round_start', round: s.round + 1 });
   s = {
     ...s,
-    round: s.round + 1,
     phase: 'world',
     pendingAction: null,
   };
-  log.emit({ type: 'round_start', round: s.round });
   return { state: s, log };
 }
 

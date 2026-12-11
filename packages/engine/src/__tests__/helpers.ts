@@ -84,6 +84,7 @@ export function makeState(overrides: Partial<GameState> = {}): GameState {
       chaosCards: [null, null],
       ruinationCardIndex: null,
       corruptionTokens: { xarm: 0, gormen: 0, tenzen: 0, lasha: 0 },
+      corruptionPlacedThisRound: [],
     };
   };
 

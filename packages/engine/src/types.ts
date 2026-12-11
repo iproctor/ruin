@@ -66,6 +66,11 @@ export interface RegionState {
   chaosCards: (PlayedCard | null)[];  // length 2; null = empty slot
   ruinationCardIndex: number | null;  // 1-5 if ruined, else null
   corruptionTokens: Record<Power, number>;
+  /** Powers that placed at least one corruption token in this region during
+   *  the current round (any source: Depraved Infiltration, Plaguefather,
+   *  Heartrippers, Death's Perfume, cultists/Ravers, Vile Consumption).
+   *  Used to credit ruiners on ruination (per FAQ errata); cleared at round_start. */
+  corruptionPlacedThisRound: Power[];
 }
 
 // ─── Per-power state ──────────────────────────────────────────────────────────

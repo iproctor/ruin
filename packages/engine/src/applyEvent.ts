@@ -40,8 +40,16 @@ function applyEventInner(state: GameState, event: GameEvent): GameState {
         : state.worldTrack;
       return { ...state, phase: event.phase, powers, summoningIndex, battleState, worldTrack };
     }
-    case 'round_start':
-      return { ...state, round: event.round };
+    case 'round_start': {
+      const regions = { ...state.regions };
+      for (const r of Object.keys(regions) as RegionId[]) {
+        const reg = regions[r];
+        if (reg && (!reg.corruptionPlacedThisRound || reg.corruptionPlacedThisRound.length > 0)) {
+          regions[r] = { ...reg, corruptionPlacedThisRound: [] };
+        }
+      }
+      return { ...state, round: event.round, regions };
+    }
     case 'game_over':
       return { ...state, winners: event.winners, winCondition: event.condition, phase: 'completed' };
     case 'awaiting_action': {
@@ -352,7 +360,12 @@ function scoreVP(state: GameState, power: Power, amount: number): GameState {
 }
 
 function addCorruption(state: GameState, regionId: RegionId, power: Power, tokens: number): GameState {
+  if (tokens <= 0) return state;
   const region = state.regions[regionId]!;
+  const prevPlaced = region.corruptionPlacedThisRound ?? [];
+  const corruptionPlacedThisRound = prevPlaced.includes(power)
+    ? prevPlaced
+    : [...prevPlaced, power];
   return {
     ...state,
     regions: {
@@ -363,6 +376,7 @@ function addCorruption(state: GameState, regionId: RegionId, power: Power, token
           ...region.corruptionTokens,
           [power]: region.corruptionTokens[power] + tokens,
         },
+        corruptionPlacedThisRound,
       },
     },
   };

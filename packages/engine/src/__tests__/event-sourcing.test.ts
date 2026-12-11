@@ -101,6 +101,10 @@ function regionEqual(rid: string, ra: import('../types.js').RegionState, rb: imp
   }
   if (stableStringify(ra.corruptionTokens) !== stableStringify(rb.corruptionTokens))
     return `region[${rid}].corruptionTokens: ${stableStringify(ra.corruptionTokens)} vs ${stableStringify(rb.corruptionTokens)}`;
+  const cpA = (ra.corruptionPlacedThisRound ?? []).slice().sort();
+  const cpB = (rb.corruptionPlacedThisRound ?? []).slice().sort();
+  if (cpA.length !== cpB.length || cpA.some((p, i) => p !== cpB[i]))
+    return `region[${rid}].corruptionPlacedThisRound: [${cpA.join(',')}] vs [${cpB.join(',')}]`;
   // Tokens: positional order matters (some game logic does FIFO removal).
   if (ra.tokens.length !== rb.tokens.length || ra.tokens.some((t, i) => t !== rb.tokens[i]))
     return `region[${rid}].tokens: [${ra.tokens.join(',')}] vs [${rb.tokens.join(',')}]`;

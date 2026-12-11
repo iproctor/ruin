@@ -321,7 +321,7 @@ After placing tokens, count the **total corruption tokens** in the region across
 
 If the total is **12 or more**, the region is **ruined**: place the next available Ruination Card (by order number) on the region.
 
-Each player who placed **at least one corruption token during this step** immediately scores the VP indicated on the ruination card as "Ruiners Score." Players who have tokens from previous rounds but placed none this step do not score ruiner points.
+Each player who placed **at least one corruption token in that region during this round** (from any source, including Depraved Infiltration, Plaguefather, Heartrippers, Death's Perfume, cultists/Ravers, or Vile Consumption) immediately scores the VP indicated on the ruination card as "Ruiners Score." Players who have tokens from previous rounds but placed none this round do not score ruiner points.
 
 If 5 regions are already ruined (no ruination cards remain), any region that would otherwise be ruined is not ruined, and no ruination points are scored.
 
@@ -787,7 +787,7 @@ Each card entry lists: **Cost | Magic Symbol | Count | Effect**. "Magic" = 1 mea
 ## Ruination Cards Reference
 
 There are 5 ruination cards, used in order (card 1 first, card 5 last). Each card has two values:
-- **Ruiners score:** VP scored immediately by each player who placed corruption tokens in the region during the corruption step that triggered ruination.
+- **Ruiners score:** VP scored immediately by each player who placed at least one corruption token in the region during the round in which it is ruined.
 - **End-phase VP table:** VP scored in the end phase based on who has the most/second-most corruption tokens in the ruined region.
 
 | Card | Ruiners Score | Region | First | Second |

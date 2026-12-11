@@ -4,10 +4,13 @@
  * the corruption phase.
  */
 import { resolveCorruptionPhase, previewDialAdvancementEarners, projectedCorruptionPlacement } from '../phases/corruption.js';
+import { applyPlayCard, applySummonFigure } from '../phases/summoning.js';
+import { applyEvent } from '../applyEvent.js';
+import { resolveEndPhase } from '../phases/end.js';
 import { applyActionForPreview } from '../reducers.js';
 import {
   makeState, placeFollower, placeCard, addCorruption, addToken,
-  withUpgrade, setVP, ruinRegion,
+  withUpgrade, setVP, ruinRegion, giveCards,
 } from './helpers.js';
 
 // ─── Basic domination ─────────────────────────────────────────────────────────
@@ -380,6 +383,167 @@ describe('ruination', () => {
     const { state } = resolveCorruptionPhase(s);
     if (state.regions.norrsund!.ruinationCardIndex !== null) {
       expect(state.powers.gormen!.victoryPoints).toBeGreaterThan(vpBefore);
+    }
+  });
+
+  test('Lasha Depraved Infiltration (summoning phase) counts as ruiner when region ruins', () => {
+    let s = makeState({
+      phase: 'summoning',
+      pendingAction: { waitingFor: 'lasha', actionKind: 'summoning_action', context: {} },
+      summoningIndex: 3,
+    });
+    s = addCorruption(s, 'norrsund', 'gormen', 10); // pre-existing tokens from prior rounds
+    s = giveCards(s, 'lasha', ['lasha_depraved_infiltration']);
+    ({ state: s } = applyPlayCard(s, {
+      kind: 'summoning_play_card',
+      power: 'lasha',
+      cardId: 'lasha_depraved_infiltration',
+      toRegion: 'norrsund',
+      slotIndex: 0,
+    }));
+    // No Lasha cultists in norrsund; Gormen cultist pushes total from 11 → 12
+    s = placeFollower(s, 'gormen', 'cultist', 'norrsund');
+    s = { ...s, phase: 'corruption', pendingAction: null };
+
+    const lashaVpBefore = s.powers.lasha!.victoryPoints;
+    const gormenVpBefore = s.powers.gormen!.victoryPoints;
+    const { state, log } = resolveCorruptionPhase(s);
+
+    expect(state.regions.norrsund!.ruinationCardIndex).toBe(1);
+    const ruinEv = log.events.find(e => e.type === 'ruination');
+    expect(ruinEv).toBeDefined();
+    if (ruinEv?.type === 'ruination') {
+      expect(ruinEv.ruiners).toEqual(expect.arrayContaining(['gormen', 'lasha']));
+      expect(state.powers.lasha!.victoryPoints).toBe(lashaVpBefore + ruinEv.ruinerVP);
+      // Gormen also dominates (1 vs resistance 1 = no conquest) so VP gain is exactly ruinerVP
+      expect(state.powers.gormen!.victoryPoints).toBe(gormenVpBefore + ruinEv.ruinerVP);
+    }
+  });
+
+  test('Lasha Depraved Infiltration as the 12th token credits Lasha as sole ruiner', () => {
+    let s = makeState({
+      phase: 'summoning',
+      pendingAction: { waitingFor: 'lasha', actionKind: 'summoning_action', context: {} },
+      summoningIndex: 3,
+    });
+    s = addCorruption(s, 'norrsund', 'gormen', 11); // pre-existing tokens
+    s = giveCards(s, 'lasha', ['lasha_depraved_infiltration']);
+    ({ state: s } = applyPlayCard(s, {
+      kind: 'summoning_play_card',
+      power: 'lasha',
+      cardId: 'lasha_depraved_infiltration',
+      toRegion: 'norrsund',
+      slotIndex: 0,
+    }));
+    // Nobody places corruption during corruption phase; total is already 12
+    s = { ...s, phase: 'corruption', pendingAction: null };
+
+    const lashaVpBefore = s.powers.lasha!.victoryPoints;
+    const gormenVpBefore = s.powers.gormen!.victoryPoints;
+    const { state, log } = resolveCorruptionPhase(s);
+
+    expect(state.regions.norrsund!.ruinationCardIndex).toBe(1);
+    const ruinEv = log.events.find(e => e.type === 'ruination');
+    expect(ruinEv?.type).toBe('ruination');
+    if (ruinEv?.type === 'ruination') {
+      expect(ruinEv.ruiners).toEqual(['lasha']);
+      expect(state.powers.lasha!.victoryPoints).toBe(lashaVpBefore + ruinEv.ruinerVP);
+      expect(state.powers.gormen!.victoryPoints).toBe(gormenVpBefore);
+    }
+  });
+
+  test('Plaguefather upgrade (summoning) and Heartrippers upgrade (battle) count as ruiners', () => {
+    let s = makeState({
+      phase: 'summoning',
+      pendingAction: { waitingFor: 'gormen', actionKind: 'summoning_action', context: {} },
+      summoningIndex: 1,
+    });
+    s = withUpgrade(s, 'gormen', 'gormen_plaguefather_up');
+    s = addCorruption(s, 'norrsund', 'tenzen', 9);
+    const plaguefather = s.powers.gormen!.followers.find(f => f.class === 'incarnation')!;
+    ({ state: s } = applySummonFigure(s, {
+      kind: 'summoning_summon_figure',
+      power: 'gormen',
+      followerId: plaguefather.id,
+      toRegion: 'norrsund',
+    }));
+    // Heartrippers places 1 corruption during battle (total now 9 + 2 + 1 = 12)
+    s = applyEvent(s, { type: 'heartrippers_corruption', regionId: 'norrsund', tokens: 1 });
+    s = { ...s, phase: 'corruption', pendingAction: null };
+
+    const { state, log } = resolveCorruptionPhase(s);
+    expect(state.regions.norrsund!.ruinationCardIndex).toBe(1);
+    const ruinEv = log.events.find(e => e.type === 'ruination');
+    expect(ruinEv?.type).toBe('ruination');
+    if (ruinEv?.type === 'ruination') {
+      expect(ruinEv.ruiners).toEqual(['xarm', 'gormen']);
+    }
+  });
+
+  test('Depraved Infiltration from a previous round does NOT credit Lasha as ruiner in the next round', () => {
+    let s = makeState({
+      phase: 'summoning',
+      pendingAction: { waitingFor: 'lasha', actionKind: 'summoning_action', context: {} },
+      summoningIndex: 3,
+      worldDeck: ['meteor_showers', 'road_wardens'], // non-empty so game doesn't end on world exhaustion
+    });
+    s = addCorruption(s, 'norrsund', 'gormen', 10);
+    s = giveCards(s, 'lasha', ['lasha_depraved_infiltration']);
+    ({ state: s } = applyPlayCard(s, {
+      kind: 'summoning_play_card',
+      power: 'lasha',
+      cardId: 'lasha_depraved_infiltration',
+      toRegion: 'norrsund',
+      slotIndex: 0,
+    }));
+    // End round 1 (norrsund has 11 tokens — not ruined yet)
+    s = { ...s, phase: 'end', pendingAction: null };
+    ({ state: s } = resolveEndPhase(s));
+    expect(s.round).toBe(2);
+    expect(s.regions.norrsund!.corruptionPlacedThisRound).toEqual([]);
+
+    // Round 2: Gormen places 1 corruption and ruins norrsund; Lasha placed none in round 2
+    s = placeFollower(s, 'gormen', 'cultist', 'norrsund');
+    s = { ...s, phase: 'corruption', pendingAction: null };
+    const lashaVpBefore = s.powers.lasha!.victoryPoints;
+    const { state, log } = resolveCorruptionPhase(s);
+
+    expect(state.regions.norrsund!.ruinationCardIndex).toBe(1);
+    const ruinEv = log.events.find(e => e.type === 'ruination');
+    expect(ruinEv?.type).toBe('ruination');
+    if (ruinEv?.type === 'ruination') {
+      expect(ruinEv.ruiners).toEqual(['gormen']);
+      expect(state.powers.lasha!.victoryPoints).toBe(lashaVpBefore);
+    }
+  });
+
+  test('Lasha still counts as ruiner if Depraved Infiltration token is later removed by Decay in the same round', () => {
+    let s = makeState({
+      phase: 'summoning',
+      pendingAction: { waitingFor: 'lasha', actionKind: 'summoning_action', context: {} },
+      summoningIndex: 3,
+    });
+    s = addCorruption(s, 'norrsund', 'gormen', 11);
+    s = giveCards(s, 'lasha', ['lasha_depraved_infiltration']);
+    ({ state: s } = applyPlayCard(s, {
+      kind: 'summoning_play_card',
+      power: 'lasha',
+      cardId: 'lasha_depraved_infiltration',
+      toRegion: 'norrsund',
+      slotIndex: 0,
+    }));
+    // Decay removes Lasha's token later in the same summoning phase
+    s = applyEvent(s, { type: 'card_effect', subtype: 'decay', regionId: 'norrsund', power: 'lasha' });
+    expect(s.regions.norrsund!.corruptionTokens.lasha).toBe(0);
+    // Gormen cultist ruins norrsund during corruption phase
+    s = placeFollower(s, 'gormen', 'cultist', 'norrsund');
+    s = { ...s, phase: 'corruption', pendingAction: null };
+
+    const { log } = resolveCorruptionPhase(s);
+    const ruinEv = log.events.find(e => e.type === 'ruination');
+    expect(ruinEv?.type).toBe('ruination');
+    if (ruinEv?.type === 'ruination') {
+      expect(ruinEv.ruiners).toEqual(['gormen', 'lasha']);
     }
   });
 });

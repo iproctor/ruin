@@ -148,15 +148,6 @@ export function resolveCorruptionPhase(
   const log = new GameLog();
   let s = state;
 
-  // Snapshot corruption tokens BEFORE any phase work. Used at ruination time
-  // to determine "ruiners" = anyone whose token count increased this round
-  // (from any source: Heartrippers in battle, Depraved Infiltration in
-  // summoning, Death's Perfume in domination, normal cultists, Plague Bloom).
-  const corruptionSnapshot: Record<string, Record<Power, number>> = {};
-  for (const regionId of REGION_ORDER) {
-    corruptionSnapshot[regionId] = { ...s.regions[regionId]!.corruptionTokens };
-  }
-
   // Track total corruption placed per (region, power) across the entire
   // Corruption Phase (Death's Perfume in Domination + cultist placement +
   // Vile Consumption) so DAC thresholds ("place 2+ corruption tokens in the
@@ -170,7 +161,7 @@ export function resolveCorruptionPhase(
   ({ state: s } = resolveDomination(s, log, placedInPhase));
 
   // Step 2: Corruption placement + ruination checks
-  ({ state: s } = resolveCorruption(s, log, corruptionSnapshot, placedInPhase));
+  ({ state: s } = resolveCorruption(s, log, placedInPhase));
 
   s = { ...s, phase: 'end', pendingAction: null };
   return { state: s, log };
@@ -361,7 +352,6 @@ function calcConquestValue(state: GameState, regionId: RegionId): number {
 function resolveCorruption(
   state: GameState,
   log: GameLog,
-  corruptionSnapshot: Record<string, Record<Power, number>>,
   placedInPhase: Record<string, Record<Power, number>>,
 ): { state: GameState; log: GameLog } {
   let s = state;
@@ -413,17 +403,16 @@ function resolveCorruption(
       }
     }
 
-    // Check ruination — "ruiners" are all powers whose corruption count in
-    // this region increased since the start of the corruption phase (the
-    // snapshot). This correctly credits Heartrippers (battle), Depraved
-    // Infiltration (summoning), Death's Perfume (domination), normal cultists,
-    // and Plague Bloom — any source.
+    // Check ruination — per FAQ errata, "ruiners" are all powers that placed
+    // at least one corruption token in this region during this round (from any
+    // source: Depraved Infiltration and Plaguefather in summoning, Heartrippers
+    // in battle, Death's Perfume in domination, cultists/Ravers, and Vile
+    // Consumption).
     const total = totalCorruption(s.regions[regionId]!) + fatespinnerStoneBonus(s, regionId);
     if (total >= CORRUPTION_RUIN_THRESHOLD) {
-      const snap = corruptionSnapshot[regionId]!;
-      const current = s.regions[regionId]!.corruptionTokens;
+      const placedThisRound = s.regions[regionId]!.corruptionPlacedThisRound ?? [];
       const placedBy = new Set<Power>(
-        s.activePowers.filter(p => current[p] > snap[p]),
+        s.activePowers.filter(p => placedThisRound.includes(p)),
       );
       s = applyRuination(s, regionId, placedBy, log);
     }
